@@ -61,6 +61,12 @@ pub unsafe fn init(dir: &str) -> Result<()> {
         })),
     )
 }
+const BACKDROP: COREWEBVIEW2_COLOR = COREWEBVIEW2_COLOR {
+    A: 255,
+    R: 17,
+    G: 18,
+    B: 21,
+};
 pub unsafe fn controller(
     env: &Env,
     win: windows_sys::Win32::Foundation::HWND,
@@ -68,13 +74,33 @@ pub unsafe fn controller(
     gen: u64,
 ) -> Result<()> {
     let post = super::scoped_post();
-    env.CreateCoreWebView2Controller(
-        HWND(win),
-        &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |err, ctrl| {
-            post(Event::Ready(id, gen, if err.is_ok() { ctrl } else { None }));
-            Ok(())
-        })),
-    )
+    let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |err, ctrl| {
+        // A spare must never occupy the default child rectangle, even
+        // during the gap between the COM callback and our event queue.
+        if let Some(c) = &ctrl {
+            let _ = c.SetIsVisible(false);
+            let _ = c.SetBounds(RECT {
+                left: -9,
+                top: 0,
+                right: -8,
+                bottom: 1,
+            });
+        }
+        post(Event::Ready(id, gen, if err.is_ok() { ctrl } else { None }));
+        Ok(())
+    }));
+    if let Ok(e) = env.cast::<ICoreWebView2Environment10>() {
+        if let Ok(opts) = e.CreateCoreWebView2ControllerOptions() {
+            if opts
+                .cast::<ICoreWebView2ControllerOptions3>()
+                .and_then(|o| o.SetDefaultBackgroundColor(BACKDROP))
+                .is_ok()
+            {
+                return e.CreateCoreWebView2ControllerWithOptions(HWND(win), &opts, &done);
+            }
+        }
+    }
+    env.CreateCoreWebView2Controller(HWND(win), &done)
 }
 unsafe fn download_event(op: &ICoreWebView2DownloadOperation, stamp: i64, post: impl Fn(Event)) {
     let mut path = PWSTR::null();
@@ -182,9 +208,13 @@ pub struct View {
     pub asleep: bool,
     pub pending: bool,
     pub busy: bool,
+    pub navigation: u64,
     pub gen: u64,
     pub icon: Option<std::rc::Rc<Favicon>>,
     pub visible: bool,
+    pub first_frame: Option<Instant>,
+    paint_probe: Option<Instant>,
+    committed: Option<Instant>,
     previewing: bool,
     offscreen: bool,
     playback: Option<Instant>,
@@ -215,12 +245,7 @@ impl View {
         let web = ctrl.CoreWebView2()?;
         ctrl.SetIsVisible(false)?;
         if let Ok(c) = ctrl.cast::<ICoreWebView2Controller2>() {
-            let _ = c.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
-                A: 255,
-                R: 32,
-                G: 33,
-                B: 40,
-            });
+            let _ = c.SetDefaultBackgroundColor(BACKDROP);
         }
         let settings = web.Settings()?;
         let mut original_ua = String::new();
@@ -312,7 +337,9 @@ impl View {
         )?;
         web.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, a| {
+                let mut navigation = 0;
                 if let Some(a) = a {
+                    let _ = a.NavigationId(&mut navigation);
                     let mut p = PWSTR::null();
                     a.Uri(&mut p)?;
                     let url = take_pwstr(p);
@@ -321,7 +348,7 @@ impl View {
                         return Ok(());
                     }
                 }
-                post(Event::Web(id, gen, Change::Start));
+                post(Event::Web(id, gen, Change::Start(navigation)));
                 Ok(())
             })),
             &mut token,
@@ -359,10 +386,21 @@ impl View {
         web.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |_, a| {
                 let mut ok = BOOL(0);
+                let mut navigation = 0;
                 if let Some(a) = a {
+                    let _ = a.NavigationId(&mut navigation);
                     let _ = a.IsSuccess(&mut ok);
+                    #[cfg(feature = "smoke")]
+                    if !ok.as_bool() && std::env::args().any(|arg| arg == "--check-launch") {
+                        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                        let _ = a.WebErrorStatus(&mut status);
+                        super::smoke::report(&format!(
+                            "Navigation {navigation} ended with status {}",
+                            status.0
+                        ));
+                    }
                 }
-                post(Event::Web(id, gen, Change::End(ok.as_bool())));
+                post(Event::Web(id, gen, Change::End(navigation, ok.as_bool())));
                 Ok(())
             })),
             &mut token,
@@ -538,8 +576,12 @@ impl View {
             asleep: false,
             pending: false,
             busy: false,
+            navigation: 0,
             gen,
             visible: false,
+            first_frame: None,
+            paint_probe: None,
+            committed: None,
             previewing: false,
             offscreen: false,
             playback: None,
@@ -556,6 +598,75 @@ impl View {
     }
     pub unsafe fn navigate(&self, url: &str) -> Result<()> {
         self.web.Navigate(PCWSTR(super::wide(url).as_ptr()))
+    }
+    // Let Chromium render at the final size outside the client area. The
+    // host presents one intact frame until the new document paints content.
+    pub unsafe fn prepare_frame(&mut self, bounds: RECT) -> bool {
+        if self.first_frame.is_none() {
+            return false;
+        }
+        if self.last_bounds != Some(bounds) {
+            self.last_bounds = Some(bounds);
+            self.offscreen = false;
+        }
+        if self.park() {
+            return true;
+        }
+        self.finish_frame();
+        false
+    }
+    pub fn finish_frame(&mut self) {
+        self.first_frame = None;
+        self.paint_probe = None;
+        self.committed = None;
+    }
+    pub fn document_changed(&mut self, committed: bool) {
+        self.paint_probe = None;
+        self.committed = (committed && self.first_frame.is_some()).then(Instant::now);
+    }
+    pub unsafe fn poll_frame(&mut self, id: u64) -> bool {
+        let Some(start) = self.first_frame else {
+            return false;
+        };
+        // Empty pages, downloads and documents without paint timing must
+        // remain usable. Never wait for every subresource or the load event.
+        // A slow connection must not consume the rendering budget before
+        // the document even arrives. Bound both the total and the wait
+        // after commit so a redirect loop cannot keep the surface parked.
+        if start.elapsed().as_secs() >= 5
+            || self
+                .committed
+                .is_some_and(|t| t.elapsed().as_millis() >= 3000)
+        {
+            return true;
+        }
+        if self.committed.is_none() || self.paint_probe.is_some() {
+            return false;
+        }
+        let sent = Instant::now();
+        let post = super::scoped_post();
+        let gen = self.gen;
+        let done = ExecuteScriptCompletedHandler::create(Box::new(move |hr, data| {
+            post(Event::Web(
+                id,
+                gen,
+                Change::Paint(sent, hr.is_ok() && data == "true"),
+            ));
+            Ok(())
+        }));
+        let query =
+            super::wide("performance.getEntriesByName('first-contentful-paint','paint').length>0");
+        self.paint_probe = Some(sent);
+        self.web
+            .ExecuteScript(PCWSTR(query.as_ptr()), &done)
+            .is_err()
+    }
+    pub fn painted(&mut self, sent: Instant, ready: bool) -> bool {
+        if self.paint_probe != Some(sent) {
+            return false;
+        }
+        self.paint_probe = None;
+        ready && self.first_frame.is_some()
     }
     // A background player and a hover card can share the same live surface.
     // Moving between them must not send a hidden/visible cycle to Chromium.
@@ -588,6 +699,7 @@ impl View {
     }
     unsafe fn release_surface(&mut self) {
         if self.offscreen
+            && self.first_frame.is_none()
             && !self.previewing
             && self.playback.is_none()
             && self.ctrl.SetIsVisible(false).is_ok()
@@ -700,6 +812,9 @@ impl View {
         self.offscreen && self.playback.is_some() && self.probe.is_none()
     }
     pub unsafe fn focus(&self) {
+        if !self.visible {
+            return;
+        }
         let _ = self
             .ctrl
             .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -793,10 +908,11 @@ impl View {
     }
 }
 pub enum Change {
-    Start,
+    Paint(Instant, bool),
+    Start(u64),
     Url(String),
     Title(String),
-    End(bool),
+    End(u64, bool),
     History,
     New(String, bool),
     Crashed(bool),

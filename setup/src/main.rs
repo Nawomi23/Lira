@@ -66,8 +66,8 @@ unsafe fn link(dir: &Path, exe: &Path) -> Res<()> {
 }
 const FILES: [(&str, &[u8]); 5] = [
     (
-        "Lira-1.10.6.ico",
-        include_bytes!(concat!(env!("OUT_DIR"), "/Lira-1.10.6.ico")),
+        "Lira-1.10.7.ico",
+        include_bytes!(concat!(env!("OUT_DIR"), "/Lira-1.10.7.ico")),
     ),
     ("Lira.exe", include_bytes!("../../release/Lira.exe")),
     (

@@ -707,10 +707,27 @@ impl App {
             bottom: r.bottom,
         };
         // Never expose the bare host between two ready WebViews.
+        let mut waiting = false;
         if let Some(v) = self.views.get_mut(&id) {
-            v.show(true, bounds);
+            waiting = v.prepare_frame(bounds);
+            if !waiting {
+                v.show(true, bounds);
+            }
+        }
+        if waiting {
+            if SetTimer(self.hwnd, 10, 40, None) == 0 {
+                let v = self.views.get_mut(&id).unwrap();
+                v.finish_frame();
+                v.show(true, bounds);
+            }
+        } else {
+            KillTimer(self.hwnd, 10);
         }
         for (&k, v) in &mut self.views {
+            if k != id && v.first_frame.is_some() {
+                v.finish_frame();
+                v.stop_tracking();
+            }
             if k != id && v.visible {
                 if let Some(t) = self.model.get(k) {
                     v.keep_playing(k, &t.link.url);
@@ -750,6 +767,26 @@ impl App {
             }
         }
         self.redraw();
+    }
+    unsafe fn present_page(&mut self, _reason: &str) {
+        KillTimer(self.hwnd, 10);
+        let id = self.active();
+        if let Some(v) = self.views.get_mut(&id) {
+            #[cfg(feature = "smoke")]
+            if std::env::args().any(|arg| arg == "--check-launch") {
+                if let Some(start) = v.first_frame {
+                    smoke::report(&format!(
+                        "Presentation ({_reason}) after {} ms since controller",
+                        start.elapsed().as_millis()
+                    ));
+                }
+            }
+            v.finish_frame();
+            self.layout();
+            if self.panel == Action::None && GetFocus() == self.hwnd {
+                self.views[&id].focus();
+            }
+        }
     }
     unsafe fn profile(&self) -> Option<privacy::Profile> {
         self.views
@@ -888,10 +925,11 @@ impl App {
         });
         self.thumbs.retain(&self.model);
         if self.last != id {
-            if self
-                .views
-                .get(&self.last)
-                .is_some_and(|v| v.visible && !v.audio)
+            if self.model.get(self.last).is_some()
+                && self
+                    .views
+                    .get(&self.last)
+                    .is_some_and(|v| v.visible && !v.audio)
             {
                 self.request_thumbnail(self.last);
             }
@@ -927,6 +965,9 @@ impl App {
                 .retain(|k, _| self.model.get(*k).is_some_and(|t| !t.link.url.is_empty()));
             if let Some(v) = self.views.get(&id).filter(|v| v.visible) {
                 v.focus();
+            }
+            if self.model.current_tab().link.url.is_empty() {
+                self.prime();
             }
         }
     }
@@ -1681,9 +1722,16 @@ impl App {
                         self.discard_spare();
                         return;
                     }
+                    let mut v = v;
+                    if id == self.active() {
+                        v.first_frame = Some(Instant::now());
+                    }
                     self.views.insert(id, v);
                     self.layout();
-                    if id == self.active() && self.panel == Action::None && GetFocus() == self.hwnd
+                    if id == self.active()
+                        && self.views[&id].visible
+                        && self.panel == Action::None
+                        && GetFocus() == self.hwnd
                     {
                         self.views[&id].focus();
                     }
@@ -1697,7 +1745,15 @@ impl App {
                     return;
                 };
                 match change {
-                    Change::Start => {
+                    Change::Paint(sent, ready) => {
+                        if v.painted(sent, ready) && active {
+                            self.present_page("paint");
+                        }
+                        return;
+                    }
+                    Change::Start(navigation) => {
+                        v.navigation = navigation;
+                        v.document_changed(false);
                         self.thumbs.forget(id);
                         v.stop_tracking();
                         v.media.reset();
@@ -1708,6 +1764,7 @@ impl App {
                         }
                     }
                     Change::Url(url) => {
+                        v.document_changed(true);
                         let previous = store::listing(&self.model.get(id).unwrap().link.url);
                         let next = store::listing(&url);
                         if active && next.is_some() {
@@ -1742,9 +1799,17 @@ impl App {
                         }
                         self.dirty = true;
                     }
-                    Change::End(ok) => {
+                    Change::End(navigation, ok) => {
+                        // WebView2 can finish cancelling a previous navigation
+                        // after the next document has already started loading.
+                        if navigation != 0 && v.navigation != 0 && navigation != v.navigation {
+                            return;
+                        }
                         v.busy = false;
                         v.history();
+                        if !ok && active && v.first_frame.is_some() {
+                            self.present_page("navigation failed");
+                        }
                         if ok {
                             self.model.visit(id);
                             if self.panel == Action::History {
@@ -2264,6 +2329,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             }
             #[cfg(feature = "smoke")]
             WM_TIMER if wp == 3 => smoke::run(s),
+            WM_TIMER if wp == 10 => {
+                let id = s.active();
+                if let Some(v) = s.views.get_mut(&id).filter(|v| v.first_frame.is_some()) {
+                    if v.poll_frame(id) {
+                        s.present_page("fallback");
+                    }
+                } else {
+                    KillTimer(s.hwnd, 10);
+                }
+            }
             WM_TIMER if wp == 8 => s.poll_island(),
             WM_TIMER if wp == 9 => s.animate_island(),
             WM_TIMER if wp == 7 => {

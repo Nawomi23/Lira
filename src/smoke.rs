@@ -9,7 +9,7 @@ struct Test {
     tab: u64,
 }
 thread_local! {static TEST:RefCell<Test>=const{RefCell::new(Test{step:0,ticks:0,url:String::new(),tab:0})};}
-fn report(msg: &str) {
+pub(super) fn report(msg: &str) {
     let log = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
         .join("LiraBuild")
         .join("smoke.log");
@@ -51,6 +51,11 @@ fn start() -> String {
                 let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut bytes = [0u8; 4096];
                 let _ = conn.read(&mut bytes);
+                if bytes.starts_with(b"GET /delayed ") {
+                    let body = r#"<!doctype html><title>Blank</title><body style="background:white"><script>setTimeout(()=>{document.body.style.background='#16432e';document.body.textContent='Loaded';document.title='Painted'},450)</script>"#;
+                    let _=write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                    return;
+                }
                 if bytes.starts_with(b"GET /fixture.txt ") {
                     let _=conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"fixture.txt\"\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nLira");
                     return;
@@ -621,10 +626,28 @@ unsafe fn check_presented(a: &App) -> bool {
     ok
 }
 
+unsafe fn check_header(a: &App) -> bool {
+    let Some((_, _, _, base, _)) = &a.frame else {
+        return false;
+    };
+    let dc = GetDC(a.hwnd);
+    if dc.is_null() {
+        return false;
+    }
+    let same = (4..242).step_by(5).all(|x| {
+        (4..36).step_by(4).all(|y| {
+            let (x, y) = (a.px(x), a.px(y));
+            let p = GetPixel(dc, x, y);
+            p != u32::MAX && p == GetPixel(base.dc, x, y)
+        })
+    });
+    ReleaseDC(a.hwnd, dc);
+    same
+}
 pub unsafe fn run(a: &mut App) {
     TEST.with_borrow_mut(|s|{
   let id=a.active();let link=a.model.current_tab().link.clone();
-  let idle=a.views.get(&id).is_some_and(|v|!v.busy);
+  let idle=a.views.get(&id).is_some_and(|v|!v.busy && v.first_frame.is_none());
   s.ticks+=1;
   if s.ticks>140{
    report(&format!("FAIL step {} (busy {}, flag {}, views {}, title {:?}, ext {}, blocks {}, note {})",s.step,!idle,a.broken,a.views.len(),link.title,a.extensions.len(),a.counter.get(),a.note));
@@ -633,6 +656,12 @@ pub unsafe fn run(a: &mut App) {
   match s.step{
    0=>{
     report("Session initialized");
+    if std::env::args().any(|arg|arg=="--check-launch"){
+        if std::env::var_os("LIRA_SMOKE_SECONDARY").is_none(){report("FAIL second monitor required");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+        SetWindowPos(a.hwnd,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        s.url=start();
+        s.tab=0;s.step=110;s.ticks=0;return
+    }
     if std::env::args().any(|arg|arg=="--check-profiles"){
         s.url=start();
         a.action(Action::ArtAccent(2));a.action(Action::PortraitSize(2));
@@ -1176,6 +1205,46 @@ pub unsafe fn run(a: &mut App) {
     if !idle || link.title!="Jade" || a.people.me.id!=0{return}
     report("PASS eight switches, two WebView2 profiles, isolated settings and history, restored navigation. DONE");
     KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+   },
+   110=>{
+       if s.ticks<2{return}
+       if !link.url.is_empty() || !check_presented(a) || !check_header(a) {
+           report("FAIL restored home or title strip");PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+       }
+       if s.tab==8{
+           report("PASS eight speed dial launches, cancellation, close, home and title strip. DONE");
+           KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+       }
+       let url=match s.tab{
+           0..=2=>format!("{}delayed",s.url),
+           3=>format!("{}jade",s.url),
+           4|6=>"https://web.telegram.org/".to_owned(),
+           _=>"https://www.youtube.com/".to_owned(),
+       };
+       a.model.tiles_mut()[0]=Link::new("Launch",&url);
+       report(&format!("LAUNCH {} spare={}",s.tab,a.spare.is_some()));
+       a.action(Action::Dial(0));
+   },
+   111=>{
+       if s.tab==1 {
+           let Some(v)=a.views.get(&id).filter(|v|v.navigation!=0) else{return};
+           let (gen,stale)=(v.gen,v.navigation+1);
+           let state=(v.busy,v.first_frame);
+           a.event(Event::Web(id,gen,Change::End(stale,false)));
+           let v=&a.views[&id];
+           if (v.busy,v.first_frame)!=state || v.visible { report("FAIL stale navigation completion"); }
+       }
+       let Some(v)=a.views.get(&id) else{return};
+       if v.visible && s.tab<3 && link.title!="Painted" {report("FAIL white blank shown");}
+       if v.first_frame.is_some(){
+           let mut r=windows::Win32::Foundation::RECT::default();
+           if v.ctrl.Bounds(&mut r).is_err() || r.right>0 || v.visible { report("FAIL pending document on screen"); }
+       }
+       if s.tab!=1 && (!v.visible || s.ticks<4) {return}
+       if !check_header(a) {report("FAIL web title strip");}
+       if s.tab>=4 {report(&format!("Site tick={} idle={idle} title={} visible={}",s.ticks,!link.title.is_empty(),v.visible));}
+       a.action(Action::Close(id));
+       s.tab+=1;s.step=110;s.ticks=0;return
    },
    95|96=>{
     if !idle || link.title!=if s.step==95{"Jade"}else{"Indigo"}{return}

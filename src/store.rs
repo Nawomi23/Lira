@@ -326,7 +326,7 @@ pub fn download(id: &str) -> Res<Vec<u8>> {
     let error = "Нет ответа от Chrome Web Store. Проверь подключение и повтори попытку.";
     unsafe {
         let session = H(WinHttpOpen(
-            wide("Lira/1.10.6").as_ptr(),
+            wide("Lira/1.10.7").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),

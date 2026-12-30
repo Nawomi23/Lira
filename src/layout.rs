@@ -58,7 +58,7 @@ impl App {
                     "Выйти из полноэкранного режима",
                     WHITE,
                 );
-            } else if !self.views.contains_key(&id) {
+            } else if self.views.get(&id).is_none_or(|v| v.first_frame.is_some()) {
                 c.rect((0, 0, w + 1, h + 1), 0, BG);
                 c.text(
                     if self.broken {
@@ -90,7 +90,7 @@ impl App {
                     .filter(|((x, y, _, _), _, _)| *x >= left && *y >= 84)
                     .cloned(),
             );
-        } else if view.is_some() {
+        } else if view.is_some_and(|v| v.first_frame.is_none()) {
             c.rect((left, 84, w - left + 1, h - 83), 0, BG);
         } else {
             if self.model.current_tab().link.url.is_empty() {
