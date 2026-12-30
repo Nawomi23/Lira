@@ -1,6 +1,7 @@
 use super::*;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 const WEB_LINK: usize = 0x4c495241;
+const LOCAL_DOCUMENT: usize = 0x4c495242;
 const MAX_BYTES: usize = 32768;
 pub fn parse(input: &str) -> Option<String> {
     if input.len() > MAX_BYTES
@@ -15,7 +16,11 @@ pub fn parse(input: &str) -> Option<String> {
 }
 pub unsafe fn forward(hwnd: HWND, url: &str) -> bool {
     let packet = COPYDATASTRUCT {
-        dwData: WEB_LINK,
+        dwData: if url.starts_with("file:///") {
+            LOCAL_DOCUMENT
+        } else {
+            WEB_LINK
+        },
         cbData: url.len() as u32,
         lpData: url.as_ptr() as *mut _,
     };
@@ -33,14 +38,19 @@ pub unsafe fn forward(hwnd: HWND, url: &str) -> bool {
 }
 pub unsafe fn receive(lp: isize) -> Option<String> {
     let packet = (lp as *const COPYDATASTRUCT).as_ref()?;
-    if packet.dwData != WEB_LINK
+    if !matches!(packet.dwData, WEB_LINK | LOCAL_DOCUMENT)
         || !(1..=MAX_BYTES).contains(&(packet.cbData as usize))
         || packet.lpData.is_null()
     {
         return None;
     }
     let bytes = std::slice::from_raw_parts(packet.lpData.cast::<u8>(), packet.cbData as usize);
-    parse(std::str::from_utf8(bytes).ok()?)
+    let input = std::str::from_utf8(bytes).ok()?;
+    if packet.dwData == LOCAL_DOCUMENT {
+        documents::resolve(input)
+    } else {
+        parse(input)
+    }
 }
 #[test]
 fn accepts_only_web_links() {

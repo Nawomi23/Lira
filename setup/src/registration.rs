@@ -1,5 +1,7 @@
 use std::{io, path::Path};
 use windows_sys::Win32::{System::Registry::*, UI::Shell::*};
+#[path = "../../src/file_types.rs"]
+mod file_types;
 
 fn set(path: &str, name: &str, value: &str) -> io::Result<()> {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
@@ -62,6 +64,24 @@ pub fn register(exe: &Path) -> io::Result<()> {
     set(&format!(r"{cap}\Startmenu"), "StartMenuInternet", "Lira")?;
     for scheme in ["http", "https"] {
         set(&format!(r"{cap}\URLAssociations"), scheme, "LiraURL")?;
+    }
+    for &(id, label, extensions) in file_types::TYPES {
+        let prog = format!(r"Software\Classes\{id}");
+        set(&prog, "", label)?;
+        set(&prog, "FriendlyTypeName", label)?;
+        set(&format!(r"{prog}\DefaultIcon"), "", &icon)?;
+        let app = format!(r"{prog}\Application");
+        set(&app, "ApplicationName", "Lira")?;
+        set(&app, "ApplicationIcon", &icon)?;
+        set(
+            &format!(r"{prog}\shell\open\command"),
+            "",
+            &format!("\"{exe}\" --open-file \"%1\""),
+        )?;
+        for ext in extensions {
+            set(&format!(r"{cap}\FileAssociations"), ext, id)?;
+            set(&format!(r"Software\Classes\{ext}\OpenWithProgids"), id, "")?;
+        }
     }
     set(r"Software\RegisteredApplications", "Lira", &cap)?;
     unsafe {

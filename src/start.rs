@@ -6,8 +6,11 @@ pub unsafe fn pick_photo(hwnd: HWND) -> Option<String> {
     pick_image(hwnd, "Выбрать фон главной страницы")
 }
 pub unsafe fn pick_image(hwnd: HWND, title: &str) -> Option<String> {
+    pick_file(hwnd, title, "Изображения PNG и JPEG\0*.png;*.jpg;*.jpeg\0")
+}
+pub unsafe fn pick_file(hwnd: HWND, title: &str, filters: &str) -> Option<String> {
     let mut buf = vec![0u16; 32768];
-    let filters = wide("Изображения PNG и JPEG\0*.png;*.jpg;*.jpeg\0");
+    let filters = wide(filters);
     let title = wide(title);
     let mut f = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,

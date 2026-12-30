@@ -24,7 +24,7 @@ impl Drop for Handle {
 fn fetch(host: &str, path: &str) -> Option<serde_json::Value> {
     unsafe {
         let s = Handle(WinHttpOpen(
-            wide("Lira/1.11.0").as_ptr(),
+            wide("Lira/1.11.1").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),

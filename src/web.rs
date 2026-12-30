@@ -201,6 +201,7 @@ fn live_player_sites() {
     assert!(!video_page("http://www.youtube.com"));
 }
 pub struct View {
+    document: std::rc::Rc<std::cell::RefCell<Option<std::path::PathBuf>>>,
     pub media: super::media::Media,
     pub original_ua: String,
     pub ref_revision: std::rc::Rc<std::cell::Cell<u64>>,
@@ -342,6 +343,8 @@ impl View {
             })),
             &mut token,
         )?;
+        let document = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let permitted = document.clone();
         web.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, a| {
                 let mut navigation = 0;
@@ -350,7 +353,10 @@ impl View {
                     let mut p = PWSTR::null();
                     a.Uri(&mut p)?;
                     let url = take_pwstr(p);
-                    if !allowed(&url) && url != "about:blank" {
+                    if !allowed(&url)
+                        && url != "about:blank"
+                        && !super::documents::matches(&permitted.borrow(), &url)
+                    {
                         a.SetCancel(true)?;
                         return Ok(());
                     }
@@ -360,13 +366,14 @@ impl View {
             })),
             &mut token,
         )?;
+        let permitted = document.clone();
         web.add_SourceChanged(
             &SourceChangedEventHandler::create(Box::new(move |web, _| {
                 if let Some(web) = web {
                     let mut p = PWSTR::null();
                     web.Source(&mut p)?;
                     let s = take_pwstr(p);
-                    if allowed(&s) {
+                    if allowed(&s) || super::documents::matches(&permitted.borrow(), &s) {
                         post(Event::Web(id, gen, Change::Url(s)))
                     }
                 }
@@ -573,6 +580,7 @@ impl View {
             );
         }
         Ok(Self {
+            document,
             media: super::media::Media::new(&web),
             original_ua,
             ref_id: Default::default(),
@@ -608,6 +616,14 @@ impl View {
         })
     }
     pub unsafe fn navigate(&self, url: &str) -> Result<()> {
+        if !allowed(url) {
+            let Some(local) = super::documents::resolve(url) else {
+                return Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_INVALIDARG,
+                ));
+            };
+            *self.document.borrow_mut() = super::documents::path(&local);
+        }
         self.web.Navigate(PCWSTR(super::wide(url).as_ptr()))
     }
     // Let Chromium render at the final size outside the client area. The

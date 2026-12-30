@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 #![allow(dead_code)]
 mod art;
+mod documents;
+mod file_types;
 mod island;
 mod media;
 mod model;
@@ -10,6 +12,7 @@ use std::result::Result::Ok;
 use web::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Action {
+    OpenDocument,
     None,
     Suggestions,
     Suggest(usize),
@@ -281,6 +284,7 @@ fn key_action(v: u32) -> Option<Action> {
         0x54 if ctrl => A::New,
         0x57 if ctrl => A::Close(0),
         0x4c if ctrl => A::Bar,
+        0x4f if ctrl => A::OpenDocument,
         0x44 if ctrl => A::Mark,
         0x48 if ctrl => A::History,
         0x42 if ctrl => A::Marks,
@@ -1327,6 +1331,14 @@ impl App {
         match a{
    A::Submit|A::CenterSubmit if self.panel==A::Suggestions&&(GetFocus()==self.bar||GetFocus()==self.center)=>{self.action(A::Suggest(self.choice));return},
    A::Suggest(i)=>{if let Some((_,url,tab))=self.suggestions.get(i).cloned(){if let Some(t)=tab.filter(|t|self.model.get(*t).is_some()){self.action(A::Tab(t));set(self.bar,&self.model.current_tab().link.url);SetFocus(self.hwnd);if let Some(v)=self.views.get(&t){v.focus();}return}else{self.go(&url)}}},
+   A::OpenDocument=>{
+       self.pane(A::None);
+       if let Some(path)=documents::pick(self.hwnd){
+           if let Some(uri)=documents::open(std::path::Path::new(&path)){self.event(Event::OpenLink(uri))}
+           else{self.say("Проверь формат и расположение файла на локальном диске");}
+       }
+       return
+   },
    A::ShowWeather=>{self.model.weather = !self.model.weather;self.dashboard_tick();},
    A::RefreshWeather=>{self.pane(A::None);self.refresh_weather();return},
    A::WeatherSource=>{self.model.add("https://open-meteo.com/",true);self.pane(A::None);},
@@ -2576,19 +2588,28 @@ fn test_folder() -> &'static str {
 }
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    let external = if args.next().is_some_and(|s| s == "--open-url") {
-        let Some(url) = args
-            .next()
-            .and_then(|s| s.to_str().and_then(links_win::parse))
-        else {
-            return;
-        };
-        if args.next().is_some() {
-            return;
+    let external = match args.next().as_deref().and_then(|s| s.to_str()) {
+        Some(kind @ ("--open-url" | "--open-file")) => {
+            let Some(arg) = args.next() else { return };
+            if args.next().is_some() {
+                return;
+            }
+            if kind == "--open-file" {
+                let Some(url) = documents::open(std::path::Path::new(&arg)) else {
+                    unsafe {
+                        MessageBoxW(null_mut(),wide("Не удалось открыть документ. Проверь формат файла и его расположение на локальном диске.").as_ptr(),wide("Lira").as_ptr(),MB_OK|MB_ICONWARNING);
+                    }
+                    return;
+                };
+                Some(url)
+            } else {
+                let Some(url) = arg.to_str().and_then(links_win::parse) else {
+                    return;
+                };
+                Some(url)
+            }
         }
-        Some(url)
-    } else {
-        None
+        _ => None,
     };
     // Limit dynamic library lookup to the application's folder, trusted
     // system directories and paths explicitly registered by components.

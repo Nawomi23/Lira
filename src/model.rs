@@ -544,7 +544,9 @@ impl Session {
                     t.id > 0
                         && t.id <= self.seq
                         && ids.insert(t.id)
-                        && (t.link.url.is_empty() || allowed(&t.link.url))
+                        && (t.link.url.is_empty()
+                            || allowed(&t.link.url)
+                            || super::documents::path(&t.link.url).is_some())
                 })
     }
     pub fn load(dir: &Path) -> Self {
@@ -620,7 +622,7 @@ pub fn allowed(s: &str) -> bool {
 }
 pub fn address(input: &str, engine: usize) -> Option<String> {
     let s = input.trim();
-    if s.is_empty() || s.len() > 32768 {
+    if s.is_empty() || s.len() > 32768 || Path::new(s).is_absolute() && s.contains('\\') {
         return None;
     }
     if allowed(s) {

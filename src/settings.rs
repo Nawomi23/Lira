@@ -322,6 +322,7 @@ impl App {
                 title = "ВЫБЕРИ КОМАНДУ";
                 rows.extend([
                     ("Новая вкладка", A::New, None, "Ctrl+T"),
+                    ("Открыть файл", A::OpenDocument, None, "Ctrl+O"),
                     ("Пространства", A::Spaces, None, "Ctrl+E"),
                     ("Найти вкладку", A::Search, None, "Ctrl+Пробел"),
                     ("История", A::History, None, "Ctrl+H"),

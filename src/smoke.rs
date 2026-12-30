@@ -739,6 +739,25 @@ unsafe fn check_header(a: &App) -> bool {
     ReleaseDC(a.hwnd, dc);
     same
 }
+fn sample_document(ext: &str) -> String {
+    let html = "<html><head><title>LiraDocument</title></head><body>LiraDocument</body></html>";
+    match ext {
+        ".mht"|".mhtml"=>format!("From: <Saved by Lira>\r\nSubject: LiraDocument\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; type=\"text/html\"; boundary=\"LiraBoundary\"\r\n\r\n--LiraBoundary\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\nContent-Location: https://example.invalid/test.html\r\n\r\n{html}\r\n--LiraBoundary--\r\n"),
+        ".svg"=>r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120"><title>LiraDocument</title><text x="20" y="60">LiraDocument</text></svg>"#.into(),
+        ".pdf"=>{
+            let mut pdf=String::from("%PDF-1.4\n");
+            let mut xref=String::from("xref\n0 6\n0000000000 65535 f \n");
+            let stream="BT /F1 22 Tf 30 180 Td (LiraDocument) Tj ET\n";
+            for (i,obj) in ["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Count 1 /Kids [3 0 R] >>","<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",&format!("<< /Length {} >>\nstream\n{stream}endstream",stream.len())].iter().enumerate(){
+                xref+=&format!("{:010} 00000 n \n",pdf.len());
+                pdf+=&format!("{} 0 obj\n{obj}\nendobj\n",i+1);
+            }
+            format!("{pdf}{xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",pdf.len())
+        }
+        _=>html.into()
+    }
+}
+const DOC_EXT: [&str; 7] = [".htm", ".html", ".shtml", ".svg", ".mht", ".mhtml", ".pdf"];
 pub unsafe fn run(a: &mut App) {
     TEST.with_borrow_mut(|s|{
   let id=a.active();let link=a.model.current_tab().link.clone();
@@ -751,6 +770,10 @@ pub unsafe fn run(a: &mut App) {
   match s.step{
    0=>{
     report("Session initialized");
+    if std::env::args().any(|arg|arg=="--check-documents"){
+       ShowWindow(a.hwnd,SW_SHOWNOACTIVATE);
+       s.tab=0;s.step=118;s.ticks=0;return
+    }
     if std::env::args().any(|arg|arg=="--check-links"){
         s.url=format!("{}jade#external",start());
         s.tab=id;
@@ -1315,6 +1338,34 @@ pub unsafe fn run(a: &mut App) {
     if !idle || link.title!="Jade" || a.people.me.id!=0{return}
     report("PASS eight switches, two WebView2 profiles, isolated settings and history, restored navigation. DONE");
     KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+   },
+   118=>{
+       if s.tab as usize==DOC_EXT.len(){
+           if a.model.save(&a.dir).is_err()||Session::load(&a.dir).current_tab().link.url!=s.url{report("FAIL local document session");}
+           report("Document checks DONE");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+       }
+       let ext=DOC_EXT[s.tab as usize];
+       let file=a.dir.join(format!("Пример #1 50%{ext}"));
+       fs::write(&file,sample_document(ext)).unwrap();
+       s.url=documents::open(&file).unwrap();
+       if !links_win::forward(a.hwnd,&s.url){report("FAIL document IPC");}
+       s.step=119;s.ticks=0;return
+   },
+   119=>{
+       if s.ticks<6 || (!idle&&s.ticks<25){return}
+       let ext=DOC_EXT[s.tab as usize];
+       if let Some(v)=a.views.get(&id).filter(|v|v.visible && !a.broken && idle && link.url==s.url) {
+           let js=wide(r#"(()=>{if(location.protocol!=='file:')return false;if(location.pathname.endsWith('.pdf'))return !!document.querySelector('embed[type="application/pdf"]')||document.contentType==='application/pdf';return document.documentElement.textContent.includes('LiraDocument')})()"#);
+           let _=v.web.ExecuteScript(windows::core::PCWSTR(js.as_ptr()),&webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move|hr,data|{
+              report(&format!("{} rendered {ext}",if hr.is_ok()&&data=="true"{"PASS"}else{"FAIL"}));
+              Ok(())
+           })));
+       }else{report(&format!("FAIL open {ext} idle={idle} broken={} same={}",a.broken,link.url==s.url));}
+       s.step=120;s.ticks=0;return
+   },
+   120=>{
+       if s.ticks<3{return}
+       s.tab+=1;s.step=118;s.ticks=0;return
    },
    117=>{
        if !idle || link.title!="Jade"{return}
