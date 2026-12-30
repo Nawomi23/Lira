@@ -2,6 +2,14 @@
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $baseDir = "$env:LOCALAPPDATA\LiraBuild"
+# Rust panic locations can embed absolute Cargo registry paths in both EXEs.
+$mapped = @("--remap-path-prefix=$env:USERPROFILE=/user","--remap-path-prefix=$baseDir=/build","--remap-path-prefix=$PSScriptRoot=/lira")
+if ($env:CARGO_ENCODED_RUSTFLAGS) {
+    $mapped = @($env:CARGO_ENCODED_RUSTFLAGS) + $mapped
+} elseif ($env:RUSTFLAGS) {
+    $mapped = @($env:RUSTFLAGS -split ' ' | Where-Object { $_ }) + $mapped
+}
+$env:CARGO_ENCODED_RUSTFLAGS = $mapped -join [char]31
 if (Test-Path -LiteralPath "$baseDir\cargo\bin\cargo.exe") {
     $env:RUSTUP_HOME = "$baseDir\rustup"
     $env:CARGO_HOME = "$baseDir\cargo"
@@ -35,7 +43,7 @@ if ($Smoke -or $StoreTest) {
     if ($log[-1] -notmatch 'DONE') {throw 'Smoke checks failed'}
 }
 Invoke-LiraCargo build --release --locked
-$icon = Get-ChildItem -LiteralPath "$binDir\build" -Filter 'Lira-1.10.4.ico' -File -Recurse | Where-Object { $_.Directory.Parent.Name -match '^lira-[0-9a-f]+$' -or $_.Directory.Parent.Parent.Name -eq 'lira' } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+$icon = Get-ChildItem -LiteralPath "$binDir\build" -Filter 'Lira-1.10.5.ico' -File -Recurse | Where-Object { $_.Directory.Parent.Name -match '^lira-[0-9a-f]+$' -or $_.Directory.Parent.Parent.Name -eq 'lira' } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 if (!$icon) {throw 'Missing shell icon'}
 Copy-Item -LiteralPath $icon.FullName -Destination .\release -Force
 Copy-Item -LiteralPath "$binDir\lira.exe" -Destination .\release\Lira.exe -Force
@@ -43,5 +51,14 @@ Copy-Item -LiteralPath $loader, '.\Инструкция.txt', '.\Licenses.txt' -
 if ($Test) { Invoke-LiraCargo test --release --locked --manifest-path .\setup\Cargo.toml }
 Invoke-LiraCargo build --release --locked --manifest-path .\setup\Cargo.toml
 Copy-Item -LiteralPath "$binDir\lira-setup.exe" -Destination .\Lira-Setup.exe -Force
-Compress-Archive -LiteralPath .\release\Lira.exe,.\release\Lira-1.10.4.ico,.\release\WebView2Loader.dll,.\release\Инструкция.txt,.\release\Licenses.txt -DestinationPath .\Lira-1.10.4.zip -Force
-Get-Item .\release\Lira.exe, .\Lira-Setup.exe, .\Lira-1.10.4.zip | Select-Object Name,Length
+foreach ($file in '.\release\Lira.exe', '.\Lira-Setup.exe') {
+    $bytes = [IO.File]::ReadAllBytes((Resolve-Path $file).Path)
+    foreach ($encoding in [Text.Encoding]::UTF8, [Text.Encoding]::Unicode) {
+        $raw = $encoding.GetString($bytes)
+        if ($raw.IndexOf($env:USERPROFILE,[StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "Local profile path remains in $file"
+        }
+    }
+}
+Compress-Archive -LiteralPath .\release\Lira.exe,.\release\Lira-1.10.5.ico,.\release\WebView2Loader.dll,.\release\Инструкция.txt,.\release\Licenses.txt -DestinationPath .\Lira-1.10.5.zip -Force
+Get-Item .\release\Lira.exe, .\Lira-Setup.exe, .\Lira-1.10.5.zip | Select-Object Name,Length

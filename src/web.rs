@@ -590,20 +590,20 @@ impl View {
             && self.ctrl.SetIsVisible(false).is_ok()
         {
             self.offscreen = false;
-            if self
-                .last_bounds
-                .is_some_and(|b| self.ctrl.SetBounds(b).is_err())
-            {
-                self.last_bounds = None;
-            }
+            // Keep the hidden surface outside the viewport. Chromium can
+            // finish compositing its last frame after SetIsVisible(false).
         }
     }
     pub unsafe fn show(&mut self, on: bool, bounds: RECT) {
+        if !on && self.visible && self.park() {
+            self.release_surface();
+            return;
+        }
         if on {
             if self.asleep || self.pending {
                 self.resume();
             }
-            if self.offscreen || self.last_bounds != Some(bounds) {
+            if !self.visible || self.last_bounds != Some(bounds) {
                 if self.ctrl.SetBounds(bounds).is_err() {
                     return;
                 }

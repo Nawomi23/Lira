@@ -370,6 +370,7 @@ struct App {
     selection: (usize, usize),
     query: String,
     last: u64,
+    pending_address: bool,
     dirty: bool,
     note: String,
     noted: Instant,
@@ -508,6 +509,7 @@ impl App {
             selection: (0, 0),
             query: String::new(),
             last: 0,
+            pending_address: false,
             dirty: false,
             note: String::new(),
             noted: Instant::now(),
@@ -701,6 +703,7 @@ impl App {
                 }
             }
         }
+        self.commit_address();
         self.popup_layout();
         self.place_island();
         if self.effects() {
@@ -709,6 +712,15 @@ impl App {
             KillTimer(self.hwnd, 7);
         }
         if let Some(src) = prepared {
+            // EDIT repaints independently of the parent (WS_CLIPCHILDREN).
+            // Flush its queued text change in the same presentation pass,
+            // before the new tab strip and home canvas become visible.
+            if !self.full {
+                UpdateWindow(self.bar);
+                if self.model.current_tab().link.url.is_empty() && !self.model.look.hide_search {
+                    UpdateWindow(self.center);
+                }
+            }
             let dc = GetDC(self.hwnd);
             if !dc.is_null() {
                 let ok = BitBlt(dc, 0, 0, r.right, r.bottom, src, 0, 0, SRCCOPY);
@@ -839,6 +851,11 @@ impl App {
             );
         }
     }
+    unsafe fn commit_address(&mut self) {
+        if std::mem::take(&mut self.pending_address) {
+            set(self.bar, &self.model.current_tab().link.url);
+        }
+    }
     unsafe fn sync(&mut self) {
         let id = self.active();
         // Keep the entire visible home surface intact across empty tabs.
@@ -871,8 +888,10 @@ impl App {
             if GetWindowTextLengthW(self.center) > 0 {
                 set(self.center, "");
             }
-            set(self.bar, &self.model.current_tab().link.url);
             SetFocus(self.hwnd);
+            // SetWindowText on the native EDIT can paint synchronously.
+            // Do not publish a new page's address over the previous surface.
+            self.pending_address = true;
         }
 
         if !self.broken {
@@ -885,6 +904,8 @@ impl App {
             self.layout();
         }
         if switching {
+            // Handles same-home switches and layouts deferred by minimization.
+            self.commit_address();
             self.views
                 .retain(|k, _| self.model.get(*k).is_some_and(|t| !t.link.url.is_empty()));
             if let Some(v) = self.views.get(&id).filter(|v| v.visible) {
@@ -2571,7 +2592,12 @@ fn main() {
         };
         let hwnd = CreateWindowExW(
             if secondary {
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                WS_EX_NOACTIVATE
+                    | if std::env::args().any(|arg| arg == "--check-switches") {
+                        WS_EX_APPWINDOW
+                    } else {
+                        WS_EX_TOOLWINDOW
+                    }
             } else {
                 0
             },

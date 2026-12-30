@@ -69,6 +69,18 @@ fn start() -> String {
                     let _=write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
                     return;
                 }
+                if bytes.starts_with(b"GET /jade ") || bytes.starts_with(b"GET /indigo ") {
+                    let (name, color) = if bytes.starts_with(b"GET /jade ") {
+                        ("Jade", "#146655")
+                    } else {
+                        ("Indigo", "#4b3686")
+                    };
+                    let body = format!(
+                        r#"<!doctype html><title>{name}</title><body style="display:grid;place-items:center;margin:0;height:100vh;background:{color};color:white;font:36px system-ui">{name}</body>"#
+                    );
+                    let _=write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                    return;
+                }
                 if bytes.starts_with(b"GET /media ") || bytes.starts_with(b"GET /embed ") {
                     let body = if bytes.starts_with(b"GET /embed ") {
                         r#"<title>Embedded player</title><iframe src="/media" width=800 height=480 allow="autoplay; picture-in-picture"></iframe>"#
@@ -549,6 +561,66 @@ unsafe fn point_at_tab(a: &mut App, tab: u64) -> bool {
     true
 }
 
+// Read the browser's own backing canvas and its client DC. Child WebViews
+// have separate compositor surfaces, so check their bounds/visibility too.
+unsafe fn check_presented(a: &App) -> bool {
+    let Some((_, _, _, base, _)) = &a.frame else {
+        return false;
+    };
+    let home = a.model.current_tab().link.url.is_empty();
+    let id = a.active();
+    if text_of(a.bar) != a.model.current_tab().link.url
+        || GetUpdateRect(a.bar, null_mut(), 0) != 0
+        || (home && GetUpdateRect(a.center, null_mut(), 0) != 0)
+    {
+        report("FAIL address field is stale or still waiting for paint");
+        return false;
+    }
+    if a.views.iter().any(|(&k, v)| v.visible != (k == id)) {
+        return false;
+    }
+    if !home {
+        let Some(v) = a.views.get(&id) else {
+            return false;
+        };
+        let mut r = windows::Win32::Foundation::RECT::default();
+        let mut visible = windows::core::BOOL::default();
+        if v.ctrl.IsVisible(&mut visible).is_err()
+            || !visible.as_bool()
+            || v.ctrl.Bounds(&mut r).is_err()
+            || r.left != a.px(a.left())
+            || r.top != a.px(84)
+            || (r.right - a.px(a.w)).abs() > 1
+            || (r.bottom - a.px(a.h)).abs() > 1
+        {
+            return false;
+        }
+    }
+    let dc = GetDC(a.hwnd);
+    if dc.is_null() {
+        return false;
+    }
+    let same = |x: i32, y: i32| {
+        let (x, y) = (a.px(x), a.px(y));
+        let pixel = GetPixel(dc, x, y);
+        pixel != u32::MAX && pixel == GetPixel(base.dc, x, y)
+    };
+    let ok = same(104, 14)
+        && same(197, 70)
+        && (!home
+            || [
+                (90, 160),
+                (175, 250),
+                (240, a.h - 125),
+                (a.w - 125, a.h - 175),
+                (a.w / 2, 120),
+            ]
+            .iter()
+            .all(|&(x, y)| same(x, y)));
+    ReleaseDC(a.hwnd, dc);
+    ok
+}
+
 pub unsafe fn run(a: &mut App) {
     TEST.with_borrow_mut(|s|{
   let id=a.active();let link=a.model.current_tab().link.clone();
@@ -561,6 +633,13 @@ pub unsafe fn run(a: &mut App) {
   match s.step{
    0=>{
     report("Session initialized");
+    if std::env::args().any(|arg|arg=="--check-switches") {
+        if std::env::var_os("LIRA_SMOKE_SECONDARY").is_none(){report("FAIL second monitor required");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+        s.tab=id;s.url=start();
+        SetWindowPos(a.hwnd,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        a.model.add(&format!("{}jade",s.url),true);
+        a.sync();s.step=95;s.ticks=0;return
+    }
     if std::env::args().any(|a|a=="--check-playback"){
         a.go("https://www.youtube.com/watch?v=M7lc1UVf-VE");a.sync();s.tab=id;s.step=90;s.ticks=0;return
     }
@@ -1054,6 +1133,29 @@ pub unsafe fn run(a: &mut App) {
         a.go("https://www.youtube.com/watch?v=M7lc1UVf-VE");a.sync();s.step=60;s.ticks=0;return
     }
     s.step=61;
+   },
+   95|96=>{
+    if !idle || link.title!=if s.step==95{"Jade"}else{"Indigo"}{return}
+    let path=if s.step==95{"indigo"}else{"media"};
+    a.model.add(&format!("{}{path}",s.url),true);a.sync();
+   },
+   97=>{
+    if !idle || !link.title.starts_with("Видео для проверки") || s.ticks<6{return}
+    if !check_presented(a){report("FAIL initial client presentation");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+    report("Switching between home, two ordinary web pages and a video");
+   },
+   98=>{
+    let idx=[0,1,2,1,0,3,2,0,2,3,1,3][(s.ticks as usize-1)%12];
+    let tab=a.model.spaces[a.model.current].tabs[idx].id;
+    let before=check_presented(a);
+    let now=Instant::now();
+    a.action(Action::Tab(tab));
+    let us=now.elapsed().as_micros();
+    let after=check_presented(a);
+    if !before || !after || a.active()!=tab {report(&format!("FAIL transition {} to {idx} before={before} after={after}",s.ticks));}
+    report(&format!("SWITCH {} {idx} {us}",s.ticks));
+    if s.ticks<120{return}
+    report("Switch observation DONE");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
    },
    90=>{
     if let Some(v)=a.views.get_mut(&id){if !v.muted{v.command(Action::Mute(id));}}else{return}
