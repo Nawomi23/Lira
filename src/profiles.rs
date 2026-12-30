@@ -81,6 +81,53 @@ fn folder(root: &Path, id: u32) -> PathBuf {
         root.join("Profiles").join(id.to_string())
     }
 }
+pub fn lock(dir: &Path) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("window.lock"))?;
+    file.try_lock().map_err(io::Error::from)?;
+    Ok(file)
+}
+
+impl Session {
+    // Whitelist preferences. A new profile gets its own browsing data,
+    // speed dials, notes, extensions, workspaces and WebView2 storage.
+    fn new_profile(&self) -> Self {
+        let mut look = self.look.clone();
+        look.notes.clear();
+        Self {
+            look,
+            weather: self.weather,
+            privacy_card: self.privacy_card,
+            style_revision: 2,
+            background: self.background,
+            photo: self.photo.clone(),
+            show_tiles: self.show_tiles,
+            show_brand: self.show_brand,
+            compact_tiles: self.compact_tiles,
+            motion: self.motion,
+            suggest: self.suggest,
+            start_home: self.start_home,
+            wheel_tabs: self.wheel_tabs,
+            ask_close: self.ask_close,
+            clock: self.clock,
+            tab_icons: self.tab_icons,
+            protect: self.protect,
+            remember: self.remember,
+            restore: self.restore,
+            strict: self.strict,
+            sleep: self.sleep,
+            hide_island: self.hide_island,
+            hide_referer: self.hide_referer,
+            ua: self.ua,
+            engine: self.engine,
+            rail: self.rail,
+            ..Self::default()
+        }
+    }
+}
 fn read(root: &Path, id: u32) -> Option<Person> {
     let file = folder(root, id).join("profile.json");
     let mut p: Person = fs::read(file)
@@ -202,7 +249,7 @@ impl People {
             self.error.clear();
         }
     }
-    pub fn update(&mut self, create: bool, name: &str) -> Result<u32, String> {
+    pub fn update(&mut self, create: bool, name: &str, settings: &Session) -> Result<u32, String> {
         self.refresh();
         let mut p = Person {
             id: self.me.id,
@@ -237,7 +284,15 @@ impl People {
                 }
             }
         }
-        save(&folder(&self.root, p.id), "profile.json", &bytes).map_err(|_| err)?;
+        let dir = folder(&self.root, p.id);
+        if create {
+            if p.id == self.me.id {
+                return Err(err.into());
+            }
+            // Write the profile descriptor last. Incomplete profiles stay out of the menu.
+            settings.new_profile().save(&dir).map_err(|_| err)?;
+        }
+        save(&dir, "profile.json", &bytes).map_err(|_| err)?;
         self.draft = None;
         self.refresh();
         Ok(p.id)
@@ -245,34 +300,102 @@ impl People {
 }
 impl App {
     pub unsafe fn update_title(&self) {
-        let title = if self.people.me.id == 0 && self.people.me.name == "Основной" {
-            "Лира".to_owned()
-        } else {
-            format!("Лира — {}", self.people.me.name)
-        };
-        SetWindowTextW(self.hwnd, wide(&title).as_ptr());
+        SetWindowTextW(self.hwnd, wide("Лира").as_ptr());
     }
     pub unsafe fn open_person(&mut self, id: u32) {
-        if id == self.people.me.id || read(&self.people.root, id).is_none() {
-            self.say("Не удалось найти профиль");
-            self.pane(A::Profiles);
+        if self.preview || self.people.me.id == id {
             return;
         }
-        self.pane(A::None);
-        if self.preview || cfg!(feature = "smoke") && std::env::args().any(|a| a == "--smoke") {
-            return;
-        }
-        let result = std::env::current_exe().and_then(|path| {
-            let mut cmd = std::process::Command::new(path);
-            if std::env::args().any(|a| a == "--prototype") {
-                cmd.arg("--prototype");
-            }
-            cmd.arg(format!("--local-profile={id}")).spawn()
-        });
-        if result.is_err() {
-            self.say("Не удалось открыть окно профиля");
+        if let Err(message) = self.switch_profile(id) {
+            self.pane(A::None);
+            self.say(message);
             self.redraw();
         }
+    }
+    unsafe fn switch_profile(&mut self, id: u32) -> Result<(), &'static str> {
+        if self.views.values().any(|v| v.downloads > 0)
+            || self.cloud.busy()
+            || self.installing
+            || self.store_job.is_some()
+        {
+            return Err("Дождись завершения загрузки, установки или синхронизации");
+        }
+        let people = People::load(self.people.root.clone(), id).ok_or("Профиль не найден")?;
+        let guard = lock(&people.dir()).map_err(|_| "Профиль занят или недоступен")?;
+        let has_sites = self
+            .model
+            .spaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .any(|t| !t.link.url.is_empty());
+        if has_sites && !self.confirm(if self.model.restore {
+            "Переключить профиль? Адреса вкладок сохранятся, но несохранённый ввод на сайтах может пропасть."
+        }else{
+            "Восстановление вкладок отключено. Переключить профиль и закрыть текущие вкладки?"
+        }){return Ok(())}
+        self.dashboard_tick();
+        self.model
+            .save(&self.dir)
+            .map_err(|_| "Не удалось сохранить текущий профиль")?;
+        let mut next = App::new(self.hwnd, people, false);
+        next.profile_lock = Some(guard);
+        if [
+            next.bar,
+            next.center,
+            next.edit,
+            next.popup,
+            next.island.window,
+        ]
+        .iter()
+        .any(|w| w.is_null())
+        {
+            next.release_controls();
+            return Err("Не удалось подготовить профиль");
+        }
+        next.model.prepare_startup(false);
+        next.seq = self.seq;
+        next.full = self.full;
+        next.window_before_full = self.window_before_full;
+        self.hide_preview();
+        for timer in [2, 5, 7, 8, 9] {
+            KillTimer(self.hwnd, timer);
+        }
+        SetFocus(self.hwnd);
+        PROFILE_EPOCH.set(PROFILE_EPOCH.get().wrapping_add(1));
+        self.discard_spare();
+        self.views.clear();
+        self.manager = None;
+        self.release_controls();
+        start::free_icons();
+        finish_background();
+        free_scene();
+        for e in QUEUE.take() {
+            if let Event::Ready(_, _, Some(ctrl)) = e {
+                let _ = ctrl.Close();
+            }
+        }
+        *self = next;
+        self.update_title();
+        if self.model.current_tab().link.url.is_empty() {
+            self.starting = init(&self.dir.join("Web").to_string_lossy()).is_ok();
+        }
+        self.sync();
+        self.redraw();
+        Ok(())
+    }
+    unsafe fn release_controls(&self) {
+        for child in [
+            self.bar,
+            self.center,
+            self.edit,
+            self.island.window,
+            self.popup,
+        ] {
+            if !child.is_null() && IsWindow(child) != 0 {
+                DestroyWindow(child);
+            }
+        }
+        DeleteObject(self.font);
     }
     pub fn profile_popup(&self, c: &mut Canvas) {
         let x = self.rail();
@@ -375,7 +498,11 @@ impl App {
             c.rect((x + 20, y + 301, w - 40, 1), 0, 0xff37373b);
             if people.error.is_empty() {
                 c.text(
-                    "Вкладки, история и расширения хранятся",
+                    if create {
+                        "Настройки и оформление сохранятся."
+                    } else {
+                        "Вкладки, история и расширения хранятся"
+                    },
                     (x + 20, y + 312, w - 40, 21),
                     13,
                     DIM,
@@ -383,7 +510,11 @@ impl App {
                     false,
                 );
                 c.text(
-                    "отдельно на этом компьютере.",
+                    if create {
+                        "Вкладки и история будут отдельными."
+                    } else {
+                        "отдельно на этом компьютере."
+                    },
                     (x + 20, y + 333, w - 40, 21),
                     13,
                     DIM,
@@ -407,7 +538,7 @@ impl App {
                     134,
                     w - 154,
                     if create {
-                        "Создать и открыть"
+                        "Создать профиль"
                     } else {
                         "Сохранить"
                     },
@@ -469,7 +600,7 @@ impl App {
         c.rect((x + 16, y + 156, w - 32, 1), 0, 0xff37373b);
         if !people.others.is_empty() {
             c.text(
-                "Открыть в отдельном окне",
+                "Переключить профиль",
                 (x + 19, y + 162, w - 100, 29),
                 12,
                 DIM,
@@ -500,7 +631,7 @@ impl App {
                     0,
                     false,
                 );
-                c.icon(0xe8a7, (x + w - 42, t, 26, 40), 14, DIM);
+                c.icon(0xe76c, (x + w - 42, t, 26, 40), 14, DIM);
                 c.hit(r, a, &p.name);
             }
         }
@@ -550,15 +681,33 @@ mod tests {
         let mut s = Session::default();
         s.add("https://example.com", true);
         s.save(&first.dir()).unwrap();
-        assert!(first.update(true, "   ").is_err());
-        assert!(first.update(true, "основной").is_err());
-        let next = first.update(true, "Тест").unwrap();
+        s.look.art_accent = 2;
+        s.look.portrait_scale = 2;
+        s.look.notes.push("private".into());
+        s.engine = 2;
+        s.strict = true;
+        s.addons.push("extension".into());
+        s.history.push(s.current_tab().link.clone());
+        assert!(first.update(true, "   ", &s).is_err());
+        assert!(first.update(true, "основной", &s).is_err());
+        let next = first.update(true, "Тест", &s).unwrap();
         let mut second = People::load(root.clone(), next).unwrap();
+        let copy = Session::load(&second.dir());
+        assert_eq!(
+            (copy.look.art_accent, copy.look.portrait_scale, copy.engine),
+            (2, 2, 2)
+        );
+        assert!(
+            copy.strict
+                && copy.look.notes.is_empty()
+                && copy.history.is_empty()
+                && copy.addons.is_empty()
+        );
         assert!(Session::load(&second.dir())
             .matches("example.com")
             .is_empty());
         assert_ne!(second.dir().join("Web"), first.dir().join("Web"));
-        second.update(false, "Рабочий").unwrap();
+        second.update(false, "Рабочий", &s).unwrap();
         second.make_default().unwrap();
         assert_eq!(startup(&root, None), Some(next));
         assert_eq!(startup(&root, Some("0")), Some(0));

@@ -633,6 +633,12 @@ pub unsafe fn run(a: &mut App) {
   match s.step{
    0=>{
     report("Session initialized");
+    if std::env::args().any(|arg|arg=="--check-profiles"){
+        s.url=start();
+        a.action(Action::ArtAccent(2));a.action(Action::PortraitSize(2));
+        a.model.engine=2;a.model.strict=true;a.model.look.notes.push("private".into());
+        a.go(&format!("{}jade",s.url));a.sync();s.tab=id;s.step=100;s.ticks=0;return
+    }
     if std::env::args().any(|arg|arg=="--check-switches") {
         if std::env::var_os("LIRA_SMOKE_SECONDARY").is_none(){report("FAIL second monitor required");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
         s.tab=id;s.url=start();
@@ -1133,6 +1139,43 @@ pub unsafe fn run(a: &mut App) {
         a.go("https://www.youtube.com/watch?v=M7lc1UVf-VE");a.sync();s.step=60;s.ticks=0;return
     }
     s.step=61;
+   },
+   100=>{
+    if !idle || link.title!="Jade"{return}
+    let hwnd=a.hwnd;
+    a.action(Action::New);a.action(Action::Close(s.tab));
+    let old=(a.active(),a.model.look.clone(),a.people.me.id,a.dir.clone());
+    a.action(Action::Profiles);a.action(Action::EditPerson(true));
+    set(a.edit,"Проверка");a.action(Action::PersonColor(4));a.action(Action::SavePerson);
+    if a.people.others.len()!=1 || old!=(a.active(),a.model.look.clone(),a.people.me.id,a.dir.clone()) || a.panel!=Action::Profiles || a.hwnd!=hwnd {report("FAIL creating profile changed current selection");return}
+    report("PASS creation retained original window, profile, active tab and appearance");
+    let late=scoped_post();
+    let other=a.people.others[0].id;
+    a.action(Action::OpenPerson(other));
+    late(Event::Notice("wrong profile"));
+    if a.people.me.id!=other || a.hwnd!=hwnd || text_of(hwnd)!="Лира" || a.model.look.art_accent!=2 || a.model.look.portrait_scale!=2 || a.model.engine!=2 || !a.model.strict || !a.model.history.is_empty() || !a.model.closed.is_empty() || !a.model.look.notes.is_empty() || !a.dir.ends_with(other.to_string()) || QUEUE.with_borrow(|q|q.iter().any(|e|matches!(e,Event::Notice("wrong profile")))){report("FAIL settings inheritance, profile boundary, window or title");return}
+    report("PASS inherited preferences, isolated history/notes, stale event rejected, stable HWND and title");
+    a.model.look.art_accent=1;
+    a.go(&format!("{}indigo",s.url));a.sync();s.tab=a.active();
+   },
+   101=>{
+    if !idle || link.title!="Indigo"{return}
+    let hwnd=a.hwnd;
+    a.action(Action::New);a.action(Action::Close(s.tab));
+    let other=a.people.me.id;
+    for _ in 0..3{
+        a.action(Action::OpenPerson(0));
+        if a.hwnd!=hwnd || text_of(hwnd)!="Лира" || a.people.me.id!=0 || a.model.look.notes.len()!=1 || a.model.look.art_accent!=2 || !a.model.history.iter().any(|l|l.title=="Jade") || a.model.history.iter().any(|l|l.title=="Indigo"){report("FAIL original profile restore");return}
+        a.action(Action::OpenPerson(other));
+        if a.hwnd!=hwnd || text_of(hwnd)!="Лира" || a.people.me.id!=other || a.model.look.art_accent!=1 || !a.model.history.iter().any(|l|l.title=="Indigo") || a.model.history.iter().any(|l|l.title=="Jade"){report("FAIL secondary profile restore");return}
+    }
+    a.action(Action::OpenPerson(0));
+    a.go(&format!("{}jade",s.url));a.sync();
+   },
+   102=>{
+    if !idle || link.title!="Jade" || a.people.me.id!=0{return}
+    report("PASS eight switches, two WebView2 profiles, isolated settings and history, restored navigation. DONE");
+    KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
    },
    95|96=>{
     if !idle || link.title!=if s.step==95{"Jade"}else{"Indigo"}{return}

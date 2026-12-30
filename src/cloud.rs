@@ -342,6 +342,9 @@ pub struct Cloud {
     msg: String,
 }
 impl Cloud {
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
     pub fn load(dir: &std::path::Path) -> Self {
         let config = std::fs::read_to_string(dir.join("sync-project.txt"))
             .ok()

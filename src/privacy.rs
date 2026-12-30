@@ -14,8 +14,9 @@ pub unsafe fn profile(v: &View) -> Result<Profile> {
     v.web.cast::<ICoreWebView2_13>()?.Profile()?.cast()
 }
 pub unsafe fn list(p: &Profile) -> Result<()> {
+    let post = super::scoped_post();
     p.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(
-        Box::new(|err, items| {
+        Box::new(move |err, items| {
             let mut out = vec![];
             if let Some(items) = items {
                 let mut n = 0;
@@ -45,7 +46,7 @@ pub unsafe fn list(p: &Profile) -> Result<()> {
         }),
     ))
 }
-fn refresh(ok: bool) {
+fn refresh(ok: bool, post: impl Fn(Event)) {
     post(Event::Notice(if ok {
         "Список расширений обновлён"
     } else {
@@ -54,35 +55,37 @@ fn refresh(ok: bool) {
     post(Event::Do(Action::RefreshExt));
 }
 pub unsafe fn add(p: &Profile, path: &str) -> Result<()> {
+    let post = super::scoped_post();
     p.AddBrowserExtension(
         PCWSTR(wide(path).as_ptr()),
-        &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(|res, obj| {
+        &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |res, obj| {
             if let Some(h) = obj {
                 let mut key = PWSTR::null();
                 h.Id(&mut key)?;
                 post(Event::Installed(take_pwstr(key)));
-                refresh(res.is_ok());
+                refresh(res.is_ok(), post);
             } else {
-                refresh(false);
+                refresh(false, post);
             }
             Ok(())
         })),
     )
 }
 pub unsafe fn change(ext: &Extension, remove: bool) -> Result<()> {
+    let post = super::scoped_post();
     if remove {
         ext.handle
             .Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(
-                |res| {
-                    refresh(res.is_ok());
+                move |res| {
+                    refresh(res.is_ok(), post);
                     Ok(())
                 },
             )))
     } else {
         ext.handle.Enable(
             !ext.enabled,
-            &BrowserExtensionEnableCompletedHandler::create(Box::new(|res| {
-                refresh(res.is_ok());
+            &BrowserExtensionEnableCompletedHandler::create(Box::new(move |res| {
+                refresh(res.is_ok(), post);
                 Ok(())
             })),
         )
@@ -96,13 +99,14 @@ pub unsafe fn tracking(p: &Profile, strict: bool) -> Result<()> {
     })
 }
 pub unsafe fn clear(p: &Profile) -> Result<()> {
+    let post = super::scoped_post();
     p.ClearBrowsingData(
         COREWEBVIEW2_BROWSING_DATA_KINDS(
             COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0
                 | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0
                 | COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY.0,
         ),
-        &ClearBrowsingDataCompletedHandler::create(Box::new(|res| {
+        &ClearBrowsingDataCompletedHandler::create(Box::new(move |res| {
             post(Event::Notice(if res.is_ok() {
                 "Данные сайтов, журнал движка и кеш очищены"
             } else {
@@ -294,6 +298,7 @@ pub unsafe fn filter(
     )
 }
 pub unsafe fn install_store(p: &Profile, mut package: super::store::Package) -> Result<()> {
+    let post = super::scoped_post();
     let path = wide(&package.path.to_string_lossy());
     p.AddBrowserExtension(
         PCWSTR(path.as_ptr()),

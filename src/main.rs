@@ -240,6 +240,21 @@ thread_local! {
  static MAIN:Cell<HWND>=const{Cell::new(null_mut())};
  static APP:RefCell<Option<App>>=const{RefCell::new(None)};
  static QUEUE:RefCell<VecDeque<Event>>=const{RefCell::new(VecDeque::new())};
+ static PROFILE_EPOCH:Cell<u64>=const{Cell::new(0)};
+}
+// WebView2 callbacks can outlive a controller. Never deliver a late event
+// (including a completed environment or extension list) to the next profile.
+fn scoped_post() -> impl Fn(Event) + Copy {
+    let epoch = PROFILE_EPOCH.get();
+    move |event| {
+        if PROFILE_EPOCH.get() == epoch {
+            post(event);
+        } else if let Event::Ready(_, _, Some(ctrl)) = event {
+            unsafe {
+                let _ = ctrl.Close();
+            }
+        }
+    }
 }
 fn post(e: Event) {
     QUEUE.with_borrow_mut(|q| q.push_back(e));
@@ -382,6 +397,7 @@ struct App {
     pref_trail: Vec<usize>,
     cloud: cloud::Cloud,
     people: profiles::People,
+    profile_lock: Option<std::fs::File>,
     recent: downloads::List,
     site_icons: icons::Cache,
     emoji: bool,
@@ -520,6 +536,7 @@ impl App {
             pref_page: 0,
             pref_trail: Vec::new(),
             people,
+            profile_lock: None,
             emoji: false,
             move_current: false,
             dash: Default::default(),
@@ -1357,9 +1374,8 @@ impl App {
    A::DefaultPerson=>{if self.people.make_default().is_err(){self.say("Не удалось сохранить выбор профиля");}self.popup_layout();return},
    A::OpenPerson(profile)=>{self.open_person(profile);return},
    A::SavePerson=>{if let A::EditPerson(create)=self.panel{
-    match self.people.update(create,&text_of(self.edit)){
-      Ok(i) if create=>self.open_person(i),
-      Ok(_)=>{self.update_title();self.pane(A::Profiles);self.redraw();},
+    match self.people.update(create,&text_of(self.edit),&self.model){
+      Ok(_)=>{self.update_title();self.pane(A::Profiles);if create{self.scroll=self.people.others.len().saturating_sub(5);}self.redraw();},
       Err(msg)=>{self.people.error=msg;InvalidateRect(self.popup,null(),0);select_text(self.edit);}
     }
    } return},
@@ -2499,11 +2515,7 @@ fn main() {
         } else {
             "Lira.Desktop"
         };
-        let name = wide(&if id == 0 {
-            class.to_string()
-        } else {
-            format!("{class}.{id}")
-        });
+        let name = wide(class);
         if !preview && !smoke {
             let prev = FindWindowW(name.as_ptr(), null());
             if !prev.is_null() {
@@ -2519,7 +2531,7 @@ fn main() {
                 .create(true)
                 .truncate(false)
                 .write(true)
-                .open(people.dir().join("window.lock"))
+                .open(dir.join("app.lock"))
             else {
                 return;
             };
@@ -2529,6 +2541,14 @@ fn main() {
             Some(file)
         } else {
             None
+        };
+        let profile_lock = if preview {
+            None
+        } else {
+            let Ok(lock) = profiles::lock(&people.dir()) else {
+                return;
+            };
+            Some(lock)
         };
         let inst = GetModuleHandleW(null());
         let wc = WNDCLASSW {
@@ -2626,6 +2646,7 @@ fn main() {
         window::borderless(hwnd);
         ASYNC_SCENE.set(bench || (!preview && !smoke));
         let mut app = App::new(hwnd, people, preview);
+        app.profile_lock = profile_lock;
         if smoke && std::env::args().any(|a| a == "--check-ref") {
             app.model.hide_referer = true;
         }

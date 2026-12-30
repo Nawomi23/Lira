@@ -44,6 +44,7 @@ impl Favicon {
 }
 
 pub unsafe fn init(dir: &str) -> Result<()> {
+    let post = super::scoped_post();
     let path = super::wide(dir);
     let o = CoreWebView2EnvironmentOptions::default();
     o.set_enable_tracking_prevention(true);
@@ -54,7 +55,7 @@ pub unsafe fn init(dir: &str) -> Result<()> {
         PCWSTR::null(),
         PCWSTR(path.as_ptr()),
         &opts,
-        &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|err, env| {
+        &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |err, env| {
             post(Event::Env(if err.is_ok() { env } else { None }));
             Ok(())
         })),
@@ -66,6 +67,7 @@ pub unsafe fn controller(
     id: u64,
     gen: u64,
 ) -> Result<()> {
+    let post = super::scoped_post();
     env.CreateCoreWebView2Controller(
         HWND(win),
         &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |err, ctrl| {
@@ -74,7 +76,7 @@ pub unsafe fn controller(
         })),
     )
 }
-unsafe fn download_event(op: &ICoreWebView2DownloadOperation, stamp: i64) {
+unsafe fn download_event(op: &ICoreWebView2DownloadOperation, stamp: i64, post: impl Fn(Event)) {
     let mut path = PWSTR::null();
     if op.ResultFilePath(&mut path).is_err() {
         return;
@@ -209,6 +211,7 @@ impl View {
         gen: u64,
         deny: std::rc::Rc<std::cell::Cell<u8>>,
     ) -> Result<Self> {
+        let post = super::scoped_post();
         let web = ctrl.CoreWebView2()?;
         ctrl.SetIsVisible(false)?;
         if let Ok(c) = ctrl.cast::<ICoreWebView2Controller2>() {
@@ -301,7 +304,7 @@ impl View {
             &mut token,
         )?;
         ctrl.add_GotFocus(
-            &FocusChangedEventHandler::create(Box::new(|_, _| {
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
                 post(Event::Blur);
                 Ok(())
             })),
@@ -459,13 +462,13 @@ impl View {
                         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros() as i64+11644473600000000;
                         let stamp=now.max(LAST.get()+1);
                         LAST.set(stamp);
-                        download_event(&op,stamp);
+                        download_event(&op,stamp,post);
                         let mut last=Instant::now();
                         let _=op.add_BytesReceivedChanged(&BytesReceivedChangedEventHandler::create(Box::new(move|op,_|{
                             if let Some(op)=op{
                                 if last.elapsed().as_millis()>=500{
                                     last=Instant::now();
-                                    download_event(&op,stamp);
+                                    download_event(&op,stamp,post);
                                 }
                             }
                             Ok(())
@@ -476,7 +479,7 @@ impl View {
                                 if let Some(op) = op {
                                     let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
                                     op.State(&mut state)?;
-                                    download_event(&op,stamp);
+                                    download_event(&op,stamp,post);
                                     if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS && !done {
                                         done = true;
                                         post(Event::Web(id, gen, Change::Download(false)));
