@@ -1,0 +1,35 @@
+ЛИРА   /   Подключение синхронизации
+
+Без сервера профиль остаётся локальным. Чтобы включить вход по почте, создай собственный проект Supabase или попроси администратора выполнить шаги 1–3. Используй только доверенный проект. Его владелец видит почту и содержимое копии, сквозного шифрования в этой версии нет.
+
+1. В Supabase открой Authentication → Providers → Email. Включи вход по почте и регистрацию новых пользователей. В разделе Email Templates → Magic Link укажи в теле письма код {{ .Token }}. Настрой свой SMTP для доставки писем пользователям. Встроенная тестовая почта имеет ограничения. Не публикуй код из письма.
+
+2. В SQL Editor нового проекта выполни один раз весь блок от begin до commit.
+
+begin;
+create table public.lira_sync (
+  owner uuid primary key references auth.users(id) on delete cascade,
+  payload jsonb not null check (jsonb_typeof(payload) = 'object' and octet_length(payload::text) <= 2100000)
+);
+alter table public.lira_sync enable row level security;
+revoke all on public.lira_sync from public, anon, authenticated;
+grant select, insert, update on public.lira_sync to authenticated;
+create policy own_lira_snapshot on public.lira_sync
+  for all to authenticated
+  using ((select auth.uid()) = owner)
+  with check ((select auth.uid()) = owner);
+commit;
+
+3. В настройках проекта скопируй Project ID из 20 знаков и Publishable key, начинающийся с sb_publishable_. Ключи secret и service_role в «Лиру» вводить нельзя. Убедись, что Data API включён для схемы public. Проверь доступ с двумя отдельными тестовыми аккаунтами перед использованием реальных данных.
+
+4. В профиле Лиры открой «Почта и синхронизация». Вставь идентификатор проекта и публичный ключ в одну строку через пробел и нажми «Подключить проект». Сохраняются только эти параметры. Проверь показанный домен проекта до ввода почты. Получи код и введи его в приложении. После закрытия окна профиля потребуется новый вход.
+
+5. «Сохранить копию» заменяет единственную копию для этой почты в этом проекте. Сохраняются названия и адреса закладок и вкладок, названия, значки и цвета пространств. В полных адресах могут находиться личные данные. Лимит копии около 2 МБ. Фотографии, история, пароли, cookies, расширения и заметки остаются на устройстве. Для разных профилей используй разные почтовые адреса, если нужны независимые копии.
+
+6. На другом компьютере подключи тот же проект и войди с той же почтой. «Добавить из копии» добавляет отсутствующие адреса. Пространства объединяются по названию. Существующие вкладки и активное пространство сохраняются. Удаления и переименования автоматически не распространяются. Выход завершает локальный сеанс и не удаляет копию на сервере.
+
+Документация
+https://supabase.com/docs/guides/auth/auth-email-passwordless
+https://supabase.com/docs/guides/auth/auth-smtp
+https://supabase.com/docs/guides/database/postgres/row-level-security
+https://supabase.com/docs/guides/api/api-keys
