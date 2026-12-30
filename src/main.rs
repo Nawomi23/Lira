@@ -715,7 +715,7 @@ impl App {
             }
         }
         if waiting {
-            if SetTimer(self.hwnd, 10, 40, None) == 0 {
+            if SetTimer(self.hwnd, 10, self.views[&id].frame_interval(), None) == 0 {
                 let v = self.views.get_mut(&id).unwrap();
                 v.finish_frame();
                 v.show(true, bounds);
@@ -781,8 +781,11 @@ impl App {
                     ));
                 }
             }
-            v.finish_frame();
-            self.layout();
+            if !v.present_frame() {
+                self.layout();
+            }
+            #[cfg(feature = "smoke")]
+            smoke::page_shown(_reason);
             if self.panel == Action::None && GetFocus() == self.hwnd {
                 self.views[&id].focus();
             }
@@ -949,13 +952,16 @@ impl App {
             self.pending_address = true;
         }
 
+        // Consuming a warm controller delivers Ready synchronously. Its
+        // layout already presented the new tab and address in one pass.
+        let had_view = self.views.contains_key(&id);
         if !self.broken {
             self.ensure();
         }
         self.dirty = true;
         if same_home {
             self.refresh_chrome();
-        } else {
+        } else if had_view || !self.views.contains_key(&id) {
             self.layout();
         }
         if switching {
@@ -1772,6 +1778,12 @@ impl App {
                                 let _ = privacy::list(&p);
                             }
                         }
+                        if active && v.first_frame.is_some() {
+                            SetTimer(self.hwnd, 10, v.frame_interval(), None);
+                            if v.poll_frame(id) {
+                                self.present_page("fallback");
+                            }
+                        }
                         if active && GetFocus() != self.bar {
                             set(self.bar, &url);
                         }
@@ -1809,6 +1821,8 @@ impl App {
                         v.history();
                         if !ok && active && v.first_frame.is_some() {
                             self.present_page("navigation failed");
+                        } else if active && v.first_frame.is_some() && v.poll_frame(id) {
+                            self.present_page("fallback");
                         }
                         if ok {
                             self.model.visit(id);
@@ -2332,7 +2346,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             WM_TIMER if wp == 10 => {
                 let id = s.active();
                 if let Some(v) = s.views.get_mut(&id).filter(|v| v.first_frame.is_some()) {
-                    if v.poll_frame(id) {
+                    if v.poll_frame(id) || SetTimer(s.hwnd, 10, v.frame_interval(), None) == 0 {
                         s.present_page("fallback");
                     }
                 } else {

@@ -85,6 +85,9 @@ pub unsafe fn controller(
                 right: -8,
                 bottom: 1,
             });
+            if id != 0 && err.is_ok() && super::privacy::register_patterns(c).is_err() {
+                post(Event::Notice("Не все правила блокировки доступны"));
+            }
         }
         post(Event::Ready(id, gen, if err.is_ok() { ctrl } else { None }));
         Ok(())
@@ -620,9 +623,25 @@ impl View {
         self.paint_probe = None;
         self.committed = None;
     }
+    // The parked surface already has the final size. A change to the client
+    // area would have updated last_bounds through App::layout.
+    pub unsafe fn present_frame(&mut self) -> bool {
+        self.finish_frame();
+        if let Some(bounds) = self.last_bounds.filter(|_| self.offscreen) {
+            self.show(true, bounds);
+        }
+        self.visible
+    }
     pub fn document_changed(&mut self, committed: bool) {
         self.paint_probe = None;
         self.committed = (committed && self.first_frame.is_some()).then(Instant::now);
+    }
+    pub fn frame_interval(&self) -> u32 {
+        match self.committed {
+            None => 100,
+            Some(start) if start.elapsed().as_millis() < 350 => 16,
+            Some(_) => 32,
+        }
     }
     pub unsafe fn poll_frame(&mut self, id: u64) -> bool {
         let Some(start) = self.first_frame else {

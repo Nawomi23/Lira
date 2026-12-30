@@ -226,14 +226,10 @@ pub unsafe fn set_referrer_policy(v: &View, hide: bool) -> Result<()> {
         })),
     )
 }
-pub unsafe fn filter(
-    view: &View,
-    env: &Env,
-    enabled: Rc<Cell<bool>>,
-    counter: Rc<Cell<u64>>,
-    tracked: Rc<Cell<u64>>,
-) -> Result<()> {
-    let w = view.web.cast::<ICoreWebView2_22>()?;
+// These patterns are constant for the lifetime of a controller. Register
+// them while it is idle, before the tab-specific callback is attached.
+pub unsafe fn register_patterns(ctrl: &super::Control) -> Result<()> {
+    let w = ctrl.CoreWebView2()?.cast::<ICoreWebView2_22>()?;
     for domain in HOSTS.split_ascii_whitespace() {
         let pattern = wide(&format!("*://*{domain}/*"));
         w.AddWebResourceRequestedFilterWithRequestSourceKinds(
@@ -242,6 +238,16 @@ pub unsafe fn filter(
             COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
         )?;
     }
+    Ok(())
+}
+pub unsafe fn filter(
+    view: &View,
+    env: &Env,
+    enabled: Rc<Cell<bool>>,
+    counter: Rc<Cell<u64>>,
+    tracked: Rc<Cell<u64>>,
+) -> Result<()> {
+    let w = view.web.cast::<ICoreWebView2_22>()?;
     let env = env.clone();
     let mut token = 0;
     w.add_WebResourceRequested(

@@ -357,7 +357,7 @@ impl App {
         next.full = self.full;
         next.window_before_full = self.window_before_full;
         self.hide_preview();
-        for timer in [2, 5, 7, 8, 9] {
+        for timer in [2, 5, 7, 8, 9, 10] {
             KillTimer(self.hwnd, timer);
         }
         SetFocus(self.hwnd);

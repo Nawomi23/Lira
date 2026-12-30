@@ -9,6 +9,12 @@ struct Test {
     tab: u64,
 }
 thread_local! {static TEST:RefCell<Test>=const{RefCell::new(Test{step:0,ticks:0,url:String::new(),tab:0})};}
+thread_local! {static STARTED:std::cell::Cell<Option<Instant>>=const{std::cell::Cell::new(None)};}
+pub(super) fn page_shown(reason: &str) {
+    if let Some(start) = STARTED.take() {
+        report(&format!("OPEN {reason} {}", start.elapsed().as_micros()));
+    }
+}
 pub(super) fn report(msg: &str) {
     let log = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
         .join("LiraBuild")
@@ -695,11 +701,11 @@ pub unsafe fn run(a: &mut App) {
   match s.step{
    0=>{
     report("Session initialized");
-    if std::env::args().any(|arg|arg=="--check-launch"){
+    if std::env::args().any(|arg|arg=="--check-launch"||arg=="--check-speed"){
         if std::env::var_os("LIRA_SMOKE_SECONDARY").is_none(){report("FAIL second monitor required");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
         SetWindowPos(a.hwnd,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
         s.url=start();
-        s.tab=0;s.step=110;s.ticks=0;return
+        s.tab=0;s.step=if std::env::args().any(|arg|arg=="--check-speed"){112}else{110};s.ticks=0;return
     }
     if std::env::args().any(|arg|arg=="--check-profiles"){
         s.url=start();
@@ -1247,6 +1253,26 @@ pub unsafe fn run(a: &mut App) {
     report("PASS eight switches, two WebView2 profiles, isolated settings and history, restored navigation. DONE");
     KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
    },
+   112=>{
+       if a.env.is_none() && !a.starting {
+           a.starting=init(&a.dir.join("Web").to_string_lossy()).is_ok();
+       }
+       if s.tab==16{
+           report("PASS 16 local speed dial loads. DONE");
+           KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+       }
+       if a.spare.is_none(){a.prime();return}
+       if !check_presented(a){report("FAIL speed test home");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+       a.model.tiles_mut()[0]=Link::new("Launch",&format!("{}jade",s.url));
+       STARTED.set(Some(Instant::now()));
+       a.action(Action::Dial(0));
+       report(&format!("DISPATCH {}",STARTED.get().unwrap().elapsed().as_micros()));
+   },
+   113=>{
+       if !idle || link.title!="Jade" || !a.views[&id].visible{return}
+       if STARTED.get().is_some() || !check_presented(a){report("FAIL speed test web surface");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+       a.action(Action::Close(id));s.tab+=1;s.step=112;s.ticks=0;return
+   },
    110=>{
        if s.ticks<2{return}
        if !link.url.is_empty() || !check_presented(a) || !check_header(a) {
@@ -1264,6 +1290,7 @@ pub unsafe fn run(a: &mut App) {
        };
        a.model.tiles_mut()[0]=Link::new("Launch",&url);
        report(&format!("LAUNCH {} spare={}",s.tab,a.spare.is_some()));
+       STARTED.set(Some(Instant::now()));
        a.action(Action::Dial(0));
    },
    111=>{
