@@ -302,7 +302,7 @@ pub fn stage(root: &Path, id: &str, data: &[u8]) -> Res<Package> {
     } else {
         permissions.join(", ")
     };
-    pkg.prompt=format!("Установить «{}» в Лиру?\nВерсия {}  ·  Chrome Web Store\n{}\n\n{}\n\nРазрешения, включая дополнительные:\n{}\n\nПодписи пакета проверены. Устанавливай только расширения, которым доверяешь. Некоторые функции Chrome в WebView2 недоступны.",name,pkg.version,id,sites,if rights.chars().count()>700{return Err("Слишком много разрешений для безопасного просмотра.")}else{rights});
+    pkg.prompt=format!("Установить «{}» в Lira?\nВерсия {}  ·  Chrome Web Store\n{}\n\n{}\n\nРазрешения, включая дополнительные:\n{}\n\nПодписи пакета проверены. Устанавливай только расширения, которым доверяешь. Некоторые функции Chrome в WebView2 недоступны.",name,pkg.version,id,sites,if rights.chars().count()>700{return Err("Слишком много разрешений для безопасного просмотра.")}else{rights});
     Ok(pkg)
 }
 
@@ -326,7 +326,7 @@ pub fn download(id: &str) -> Res<Vec<u8>> {
     let error = "Нет ответа от Chrome Web Store. Проверь подключение и повтори попытку.";
     unsafe {
         let session = H(WinHttpOpen(
-            wide("Lira/1.10.9").as_ptr(),
+            wide("Lira/1.11.0").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
@@ -459,7 +459,7 @@ impl App {
                     MessageBoxW(
                         self.hwnd,
                         wide(e).as_ptr(),
-                        wide("Лира · Chrome Web Store").as_ptr(),
+                        wide("Lira · Chrome Web Store").as_ptr(),
                         MB_OK | MB_ICONWARNING,
                     );
                 }

@@ -300,7 +300,7 @@ impl People {
 }
 impl App {
     pub unsafe fn update_title(&self) {
-        SetWindowTextW(self.hwnd, wide("Лира").as_ptr());
+        SetWindowTextW(self.hwnd, wide("Lira").as_ptr());
     }
     pub unsafe fn open_person(&mut self, id: u32) {
         if self.preview || self.people.me.id == id {

@@ -192,6 +192,7 @@ mod smoke;
 mod start;
 mod store;
 enum Event {
+    OpenLink(String),
     Video(media::Update),
     Playing(u64, u64, Instant, bool),
     Thumbnail(media::Key, String, Option<Favicon>),
@@ -226,8 +227,10 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
+mod first_paint;
 mod layout;
 mod library;
+mod links_win;
 mod paint;
 mod window;
 // Never bind event handlers on the spare until a real tab consumes it.
@@ -331,6 +334,7 @@ struct App {
     portrait: std::cell::OnceCell<Option<Favicon>>,
     select_menu: Option<usize>,
     default_browser: String,
+    youtube_warm: bool,
     deny: std::rc::Rc<Cell<u8>>,
     motion_clock: Instant,
     scale_menu: bool,
@@ -466,6 +470,7 @@ impl App {
             portrait: Default::default(),
             select_menu: None,
             default_browser: String::new(),
+            youtube_warm: false,
             deny: std::rc::Rc::new(Cell::new(model.look.deny)),
             motion_clock: Instant::now(),
             scale_menu: false,
@@ -589,7 +594,7 @@ impl App {
         MessageBoxW(
             self.hwnd,
             wide(s).as_ptr(),
-            wide("Лира").as_ptr(),
+            wide("Lira").as_ptr(),
             MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
         ) == IDYES
     }
@@ -648,7 +653,10 @@ impl App {
         // Compose before detaching the old WebView. The destination DC is
         // reacquired afterwards because WS_CLIPCHILDREN changes its clip.
         let switching = self.views.iter().any(|(&k, v)| k != id && v.visible)
-            || self.views.get(&id).is_some_and(|v| !v.visible);
+            || self
+                .views
+                .get(&id)
+                .is_some_and(|v| !v.visible || v.first_frame.is_some());
         let prepared = if switching && !self.preview && IsIconic(self.hwnd) == 0 {
             let dc = GetDC(self.hwnd);
             if dc.is_null() {
@@ -982,6 +990,9 @@ impl App {
             self.hide_preview();
         }
         let prior = self.panel;
+        if p == Action::Settings && prior != p && !self.preview {
+            self.default_browser = settings::current_default();
+        }
         if prior == Action::None && p == Action::None {
             return;
         }
@@ -1025,7 +1036,7 @@ impl App {
         }
         set(self.edit, "");
         let hint = match p {
-            Action::Settings => "Найти настройку",
+            Action::Settings => "Поиск по настройкам",
             Action::Notes => "Текст заметки",
             Action::Catalog => "Поиск или ссылка на расширение из Chrome Web Store",
             Action::History => "Поиск по названию или адресу",
@@ -1147,13 +1158,20 @@ impl App {
         self.broken = false;
         self.page = 0;
         set(self.center, "");
+        let guard =
+            first_paint::youtube(url) && !first_paint::youtube(&self.model.current_tab().link.url);
         self.model.edit(id).unwrap().link = Link::new("", url);
         set(self.bar, url);
         SetFocus(self.hwnd);
-        if let Some(v) = self.views.get(&id) {
-            v.focus();
+        if let Some(v) = self.views.get_mut(&id) {
             if v.navigate(url).is_err() {
                 self.say("Не удалось открыть сайт");
+            } else if guard {
+                v.begin_open(url, id, self.youtube_warm);
+                v.document_changed(false);
+                v.first_frame = Some(Instant::now());
+            } else {
+                v.focus();
             }
         }
     }
@@ -1361,11 +1379,11 @@ impl App {
        if !self.confirm(&format!("Загрузить расширение из папки\n{path}?\n\nРасширения могут читать и изменять данные сайтов в пределах своих разрешений. Продолжай, только если доверяешь источнику.")){return}
        privacy::add(&profile,&path)
       }else{return}},
-     _=>{if !self.confirm("Удалить cookies, кеш, данные сайтов и журнал движка Лиры? Потребуется заново войти на сайты."){return}self.thumbs=thumbs::Thumbs::default();privacy::clear(&profile)}
+     _=>{if !self.confirm("Удалить cookies, кеш, данные сайтов и журнал движка Lira? Потребуется заново войти на сайты."){return}self.thumbs=thumbs::Thumbs::default();self.youtube_warm=false;privacy::clear(&profile)}
     };if res.is_err(){self.say("WebView2 не смог выполнить действие");}self.redraw();return
    },
    A::ToggleExt(i)|A::DeleteExt(i)=>{
-    let remove=matches!(a,A::DeleteExt(_));if remove&&!self.confirm("Удалить расширение из Лиры? Исходная папка останется на диске."){return}
+    let remove=matches!(a,A::DeleteExt(_));if remove&&!self.confirm("Удалить расширение из Lira? Исходная папка останется на диске."){return}
     if let Some(ext)=self.extensions.get(i){if privacy::change(ext,remove).is_err(){self.say("Не удалось изменить расширение");}}
    },
    A::CopyLinks(i)=>{
@@ -1383,7 +1401,7 @@ impl App {
    A::Protect=>{self.model.protect = !self.model.protect;self.protect.set(self.model.protect);self.say("Для изменения уже открытой страницы обнови её");},
    A::Strict=>{let on = !self.model.strict;if let Some(p)=self.profile(){if privacy::tracking(&p,on).is_err(){self.say("Не удалось изменить защиту");self.redraw();return}}
     self.model.strict=on;},
-   A::Remember=>{if self.model.remember&&!self.confirm("Отключить историю Лиры и удалить список посещённых и недавно закрытых страниц? Открытые вкладки и данные сайтов сохранятся."){return}
+   A::Remember=>{if self.model.remember&&!self.confirm("Отключить историю Lira и удалить список посещённых и недавно закрытых страниц? Открытые вкладки и данные сайтов сохранятся."){return}
     self.model.remember = !self.model.remember;self.model.history.clear();self.model.closed.clear();},
    A::Restore=>{if self.model.restore&&!self.confirm("Отключить сохранение открытых вкладок? После перезапуска пространства будут пустыми."){return}
     self.model.restore = !self.model.restore;},
@@ -1535,7 +1553,7 @@ impl App {
    A::Mark=>{if self.model.current_tab().link.url.is_empty(){self.pane(A::Marks);}else{self.model.bookmark();}},
    A::Open(i) if matches!(self.panel,A::Marks|A::History)=>{let src=if self.panel==A::Marks{&self.model.marks}else{&self.model.history};if let Some(l)=src.get(i){let u=l.url.clone();self.model.add(&u,true);self.pane(A::None);}},
    A::Remove(i) if matches!(self.panel,A::Marks|A::History)=>{let src=if self.panel==A::Marks{&mut self.model.marks}else{&mut self.model.history};if i<src.len(){src.remove(i);self.pop_hits.clear();self.scroll=self.scroll.min(self.library_limit());self.purge_backup();}},
-   A::Clear=>{if self.confirm("Очистить список посещённых страниц в Лире?"){self.model.history.clear();self.model.closed.clear();self.purge_backup();}},
+   A::Clear=>{if self.confirm("Очистить список посещённых страниц в Lira?"){self.model.history.clear();self.model.closed.clear();self.purge_backup();}},
    A::Dial(i)=>if let Some(l)=self.model.tiles().get(i){let url=l.url.clone();self.go(&url)},
    A::DeleteDial(i)=>if i<self.model.tiles().len()&&self.confirm("Убрать сайт из экспресс-панели?"){self.model.tiles_mut().remove(i);self.pane(A::None);},
    A::Delay(d)=>self.model.sleep=d,A::Engine(i)=>{self.model.engine=i;if self.panel==A::Engines{self.pane(A::None);SetFocus(self.center);}},A::SwitchRail=>if self.model.look.classic{self.model.rail^=true}else{self.model.look.art_rail^=true},
@@ -1570,6 +1588,12 @@ impl App {
     }
     unsafe fn event(&mut self, e: Event) {
         match e {
+            Event::OpenLink(url) => {
+                self.pane(Action::None);
+                self.model.add(&url, true);
+                self.sync();
+                return;
+            }
             Event::Playing(id, g, sent, playing) => {
                 if let Some(v) = self.views.get_mut(&id).filter(|v| v.gen == g) {
                     v.player_result(sent, playing);
@@ -1720,6 +1744,8 @@ impl App {
                         self.say("Не удалось применить User-Agent");
                     }
                     let url = &self.model.get(id).unwrap().link.url;
+                    let mut v = v;
+                    v.begin_open(url, id, self.youtube_warm);
                     if v.navigate(url).is_err() {
                         if id == self.active() {
                             self.broken = true;
@@ -1728,7 +1754,6 @@ impl App {
                         self.discard_spare();
                         return;
                     }
-                    let mut v = v;
                     if id == self.active() {
                         v.first_frame = Some(Instant::now());
                     }
@@ -1751,13 +1776,32 @@ impl App {
                     return;
                 };
                 match change {
-                    Change::Paint(sent, ready) => {
-                        if v.painted(sent, ready) && active {
+                    Change::EarlyPaint(key) => {
+                        if active && v.accept_early(&key) {
+                            self.present_page("event");
+                        }
+                        return;
+                    }
+                    Change::Paint(sent, state) => {
+                        if v.painted(sent, state) && active {
+                            #[cfg(feature = "smoke")]
+                            if std::env::args().any(|a| a == "--check-sites") {
+                                smoke::report(match state {
+                                    PaintState::Shell(_) => "FRAME app",
+                                    PaintState::Player => "FRAME controls",
+                                    _ => "FRAME paint",
+                                });
+                            }
+                            self.youtube_warm |=
+                                matches!(state, PaintState::Player | PaintState::Shell(_));
                             self.present_page("paint");
                         }
                         return;
                     }
                     Change::Start(navigation) => {
+                        if v.navigation != 0 && navigation != v.navigation {
+                            v.stop_paint_watch();
+                        }
                         v.navigation = navigation;
                         v.document_changed(false);
                         self.thumbs.forget(id);
@@ -2190,6 +2234,13 @@ impl App {
     }
 }
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    if msg == WM_COPYDATA {
+        if let Some(url) = links_win::receive(lp) {
+            post(Event::OpenLink(url));
+            return 1;
+        }
+        return 0;
+    }
     // Let Windows send WM_SIZE/WM_MOVE before borrowing the application state.
     if msg == WM_SYSCOMMAND {
         return DefWindowProcW(h, msg, wp, lp);
@@ -2485,13 +2536,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                         .take(2)
                         .count()
                         > 1
-                    && !s.confirm("Открыто несколько сайтов. Закрыть Лиру?")
+                    && !s.confirm("Открыто несколько сайтов. Закрыть Lira?")
                 {
                     return Some(0);
                 }
                 s.dashboard_tick();
                 if s.views.values().any(|v| v.downloads > 0)
-                    && !s.confirm("Ещё идут загрузки. Закрыть Лиру?")
+                    && !s.confirm("Ещё идут загрузки. Закрыть Lira?")
                 {
                     return Some(0);
                 }
@@ -2524,6 +2575,21 @@ fn test_folder() -> &'static str {
     })
 }
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let external = if args.next().is_some_and(|s| s == "--open-url") {
+        let Some(url) = args
+            .next()
+            .and_then(|s| s.to_str().and_then(links_win::parse))
+        else {
+            return;
+        };
+        if args.next().is_some() {
+            return;
+        }
+        Some(url)
+    } else {
+        None
+    };
     // Limit dynamic library lookup to the application's folder, trusted
     // system directories and paths explicitly registered by components.
     unsafe {
@@ -2608,6 +2674,12 @@ fn main() {
         if !preview && !smoke {
             let prev = FindWindowW(name.as_ptr(), null());
             if !prev.is_null() {
+                if let Some(url) = &external {
+                    if !links_win::forward(prev, url) {
+                        MessageBoxW(null_mut(),wide("Не удалось передать ссылку. Перезапустите Lira и повторите попытку.").as_ptr(),wide("Lira").as_ptr(),MB_OK|MB_ICONWARNING);
+                        return;
+                    }
+                }
                 if IsIconic(prev) != 0 {
                     ShowWindow(prev, SW_RESTORE);
                 }
@@ -2711,7 +2783,7 @@ fn main() {
                 0
             },
             name.as_ptr(),
-            wide("Лира").as_ptr(),
+            wide("Lira").as_ptr(),
             WS_POPUP
                 | WS_THICKFRAME
                 | WS_SYSMENU
@@ -2745,6 +2817,13 @@ fn main() {
         }
         let opening = std::env::args().any(|a| a == "--start-page");
         app.model.prepare_startup(opening);
+        if let Some(url) = external {
+            if app.model.here().tabs.len() == 1 && app.model.current_tab().link.url.is_empty() {
+                app.model.edit(app.active()).unwrap().link = Link::new("", &url);
+            } else {
+                app.model.add(&url, true);
+            }
+        }
         if playback_lab {
             app.model = Session::default();
         }
@@ -2777,6 +2856,7 @@ fn main() {
                     ("compact", 1152, 720, 1.25, 1, None),
                     ("wide", 1720, 720, 1., 0, None),
                     ("hidpi", 960, 600, 2., 2, None),
+                    ("general", 1200, 900, 1., 0, Some(0)),
                     ("options", 990, 746, 1., 0, Some(3)),
                     ("animation", 990, 746, 1., 0, Some(11)),
                     ("small-options", 800, 555, 1., 0, Some(0)),
@@ -2940,6 +3020,10 @@ fn main() {
         }
         APP.with_borrow_mut(|a| *a = Some(app));
         if smoke {
+            if std::env::args().any(|arg| arg == "--check-sites") && !secondary {
+                ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+                UpdateWindow(hwnd);
+            }
             SetTimer(hwnd, 3, 200, None);
         } else if lab {
             ShowWindow(hwnd, SW_SHOWNORMAL);

@@ -470,7 +470,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "lira"
-version = "1.10.9"
+version = "1.11.0"
 dependencies = [
  "base64",
  "p256",

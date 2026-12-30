@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod files;
+#[cfg(not(test))]
+mod registration;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -35,11 +37,14 @@ unsafe fn known(folder: &GUID) -> Res<PathBuf> {
 }
 unsafe fn link(dir: &Path, exe: &Path) -> Res<()> {
     fs::create_dir_all(dir)?;
-    let dest = dir.join("Лира.lnk");
+    let dest = dir.join("Lira.lnk");
+    let old = dir.join("Лира.lnk");
+    let migrate = !dest.exists() && old.is_file();
     let item: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
     let file: IPersistFile = item.cast()?;
-    if dest.exists() {
-        file.Load(&HSTRING::from(dest.as_os_str()), STGM_READ)?;
+    if dest.exists() || migrate {
+        let source = if migrate { &old } else { &dest };
+        file.Load(&HSTRING::from(source.as_os_str()), STGM_READ)?;
         let mut path = vec![0u16; 32768];
         item.GetPath(&mut path, std::ptr::null_mut(), 0)?;
         let end = path.iter().position(|&n| n == 0).unwrap_or(path.len());
@@ -54,20 +59,23 @@ unsafe fn link(dir: &Path, exe: &Path) -> Res<()> {
     } else {
         item.SetPath(&HSTRING::from(exe.as_os_str()))?;
         item.SetWorkingDirectory(&HSTRING::from(exe.parent().unwrap().as_os_str()))?;
-        item.SetDescription(&HSTRING::from("Лира — браузер с рабочими пространствами"))?;
     }
+    item.SetDescription(&HSTRING::from("Lira — браузер с рабочими пространствами"))?;
     item.SetIconLocation(
         &HSTRING::from(exe.with_file_name(FILES[0].0).as_os_str()),
         0,
     )?;
     file.Save(&HSTRING::from(dest.as_os_str()), true)?;
+    if migrate {
+        fs::remove_file(old)?;
+    }
     refresh_icon(&dest);
     Ok(())
 }
 const FILES: [(&str, &[u8]); 5] = [
     (
-        "Lira-1.10.9.ico",
-        include_bytes!(concat!(env!("OUT_DIR"), "/Lira-1.10.9.ico")),
+        "Lira-1.11.0.ico",
+        include_bytes!(concat!(env!("OUT_DIR"), "/Lira-1.11.0.ico")),
     ),
     ("Lira.exe", include_bytes!("../../release/Lira.exe")),
     (
@@ -108,7 +116,7 @@ unsafe fn choose(
             | FOS_PATHMUSTEXIST
             | FOS_DONTADDTORECENT,
     )?;
-    dialog.SetTitle(&HSTRING::from("Выберите папку для установки Лиры"))?;
+    dialog.SetTitle(&HSTRING::from("Выберите папку для установки Lira"))?;
     if let Err(e) = dialog.Show(Some(owner)) {
         if e.code().0 as u32 == 0x800704c7 {
             return Ok(None);
@@ -137,6 +145,10 @@ fn run(plan: &Plan, mut send: impl FnMut(Progress)) -> Result<String, String> {
         refresh_icon(&exe);
     }
     let mut warnings = Vec::new();
+    #[cfg(not(test))]
+    if registration::register(&exe).is_err() {
+        warnings.push("Не удалось добавить Lira в список приложений по умолчанию.".to_string());
+    }
     for (enabled, folder, label) in [
         (plan.desktop, &FOLDERID_Desktop, "на рабочем столе"),
         (plan.start, &FOLDERID_Programs, "в меню «Пуск»"),
@@ -172,7 +184,7 @@ fn main() {
                 MessageBoxW(
                     None,
                     &HSTRING::from(msg),
-                    &HSTRING::from("Установка Лиры"),
+                    &HSTRING::from("Установка Lira"),
                     MB_ICONERROR,
                 );
             }

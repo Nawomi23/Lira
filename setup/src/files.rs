@@ -30,11 +30,8 @@ fn local(path: &Path) -> bool {
 fn version(root: &Path) -> Option<String> {
     let s = fs::read_to_string(root.join("Инструкция.txt")).ok()?;
     let mut fields = s.lines().next()?.split('/').map(str::trim);
-    if !fields
-        .next()?
-        .trim_start_matches('\u{feff}')
-        .eq_ignore_ascii_case("ЛИРА")
-    {
+    let brand = fields.next()?.trim_start_matches('\u{feff}');
+    if !brand.eq_ignore_ascii_case("Lira") && brand.to_uppercase() != "ЛИРА" {
         return None;
     }
     let v = fields.next()?;
@@ -116,9 +113,9 @@ impl Plan {
 fn problem(e: io::Error) -> String {
     match e.raw_os_error() {
         Some(32 | 33 | 1224) => {
-            "Файлы используются. Закройте все окна Лиры и повторите попытку.".into()
+            "Файлы используются. Закройте все окна Lira и повторите попытку.".into()
         }
-        Some(5) => "Нет доступа к файлам. Закройте Лиру и проверьте права на папку.".into(),
+        Some(5) => "Нет доступа к файлам. Закройте Lira и проверьте права на папку.".into(),
         Some(112 | 39) => {
             "Недостаточно места на диске. Освободите место и повторите попытку.".into()
         }

@@ -216,6 +216,10 @@ pub struct View {
     pub icon: Option<std::rc::Rc<Favicon>>,
     pub visible: bool,
     pub first_frame: Option<Instant>,
+    paint_watch: Option<super::first_paint::Watch>,
+    youtube_open: bool,
+    youtube_warm: bool,
+    first_shell: Option<u64>,
     paint_probe: Option<Instant>,
     committed: Option<Instant>,
     previewing: bool,
@@ -583,6 +587,10 @@ impl View {
             gen,
             visible: false,
             first_frame: None,
+            paint_watch: None,
+            youtube_open: false,
+            youtube_warm: false,
+            first_shell: None,
             paint_probe: None,
             committed: None,
             previewing: false,
@@ -618,7 +626,25 @@ impl View {
         self.finish_frame();
         false
     }
+    pub unsafe fn begin_open(&mut self, url: &str, id: u64, warm: bool) {
+        self.youtube_open = super::first_paint::youtube(url);
+        self.youtube_warm = warm;
+        self.first_shell = None;
+        if super::first_paint::host(url, "rutube.ru") {
+            self.paint_watch = super::first_paint::Watch::start(&self.web, id, self.gen).ok();
+        }
+    }
+    pub fn accept_early(&self, key: &str) -> bool {
+        self.first_frame.is_some()
+            && self.committed.is_some()
+            && self.paint_watch.as_ref().is_some_and(|w| w.matches(key))
+    }
+    pub fn stop_paint_watch(&mut self) {
+        self.paint_watch = None;
+    }
     pub fn finish_frame(&mut self) {
+        self.stop_paint_watch();
+        self.youtube_open = false;
         self.first_frame = None;
         self.paint_probe = None;
         self.committed = None;
@@ -652,11 +678,14 @@ impl View {
         // A slow connection must not consume the rendering budget before
         // the document even arrives. Bound both the total and the wait
         // after commit so a redirect loop cannot keep the surface parked.
-        if start.elapsed().as_secs() >= 5
-            || self
-                .committed
-                .is_some_and(|t| t.elapsed().as_millis() >= 3000)
-        {
+        // A YouTube handoff may itself last longer than three seconds on
+        // a busy machine. Do not expose it on the normal post-commit timer.
+        let elapsed = start.elapsed().as_secs();
+        if self.youtube_open {
+            if elapsed >= 12 {
+                return true;
+            }
+        } else if elapsed >= 5 || self.committed.is_some_and(|t| t.elapsed().as_secs() >= 3) {
             return true;
         }
         if self.committed.is_none() || self.paint_probe.is_some() {
@@ -665,27 +694,52 @@ impl View {
         let sent = Instant::now();
         let post = super::scoped_post();
         let gen = self.gen;
+        let yt = self.youtube_open;
         let done = ExecuteScriptCompletedHandler::create(Box::new(move |hr, data| {
-            post(Event::Web(
-                id,
-                gen,
-                Change::Paint(sent, hr.is_ok() && data == "true"),
-            ));
+            let state = if hr.is_err() {
+                PaintState::Waiting
+            } else if data == "true" {
+                PaintState::Ready
+            } else if yt && data == r#""live""# {
+                PaintState::Player
+            } else if yt {
+                // WebView2 can serialize large JS numbers with a fractional part.
+                data.trim_matches('"')
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n != 0)
+                    .map_or(PaintState::Waiting, PaintState::Shell)
+            } else {
+                PaintState::Waiting
+            };
+            post(Event::Web(id, gen, Change::Paint(sent, state)));
             Ok(())
         }));
-        let query =
-            super::wide("performance.getEntriesByName('first-contentful-paint','paint').length>0");
+        let query = super::wide(if self.youtube_open {
+            super::first_paint::YOUTUBE_READY
+        } else {
+            "performance.getEntriesByName('first-contentful-paint','paint').length>0"
+        });
         self.paint_probe = Some(sent);
         self.web
             .ExecuteScript(PCWSTR(query.as_ptr()), &done)
             .is_err()
     }
-    pub fn painted(&mut self, sent: Instant, ready: bool) -> bool {
-        if self.paint_probe != Some(sent) {
+    pub fn painted(&mut self, sent: Instant, state: PaintState) -> bool {
+        if self.paint_probe != Some(sent) || self.first_frame.is_none() {
             return false;
         }
         self.paint_probe = None;
-        ready && self.first_frame.is_some()
+        match state {
+            PaintState::Waiting => false,
+            PaintState::Ready | PaintState::Player => true,
+            // A cold YouTube session may paint an initial app shell, then
+            // replace the document. Repeated polls of the same shell never
+            // qualify as a replacement. No page content or URL is stored.
+            PaintState::Shell(origin) => {
+                self.youtube_warm || *self.first_shell.get_or_insert(origin) != origin
+            }
+        }
     }
     // A background player and a hover card can share the same live surface.
     // Moving between them must not send a hidden/visible cycle to Chromium.
@@ -926,8 +980,16 @@ impl View {
         }
     }
 }
+#[derive(Clone, Copy)]
+pub enum PaintState {
+    Waiting,
+    Ready,
+    Player,
+    Shell(u64),
+}
 pub enum Change {
-    Paint(Instant, bool),
+    EarlyPaint(String),
+    Paint(Instant, PaintState),
     Start(u64),
     Url(String),
     Title(String),

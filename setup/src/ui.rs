@@ -267,25 +267,25 @@ impl Wizard {
         let (title, action, cancel) = match self.page {
             Page::Ready => (
                 if same {
-                    "Переустановка Лиры"
+                    "Переустановка Lira"
                 } else if previous.is_some() {
-                    "Обновление Лиры"
+                    "Обновление Lira"
                 } else {
-                    "Установка Лиры"
+                    "Установка Lira"
                 },
                 self.plan.mode(),
                 "Отмена",
             ),
             Page::Done => (
                 if previous.is_some() && !same {
-                    "Лира обновлена"
+                    "Lira обновлена"
                 } else {
-                    "Лира установлена"
+                    "Lira установлена"
                 },
-                "Открыть Лиру",
+                "Открыть Lira",
                 "Закрыть",
             ),
-            Page::Working => ("Устанавливаем Лиру", "", ""),
+            Page::Working => ("Устанавливаем Lira", "", ""),
             Page::Failed => ("Установка прервана", "Повторить", "Назад"),
         };
         c.text(title, (LEFT, 49, WIDTH, 45), 29, PAPER, 1, false);
@@ -718,7 +718,7 @@ unsafe fn window(plan: Plan) -> Result<(), String> {
     } else {
         "Lira.Setup.Wizard"
     });
-    let title = wide("Лира — установка");
+    let title = wide("Lira — установка");
     let other = if cfg!(test) {
         null_mut()
     } else {
@@ -840,7 +840,7 @@ fn preview_states_and_dpi() {
             }
             if s.page == Page::Failed {
                 s.message =
-                    "Файлы используются. Закройте все окна Лиры и повторите попытку.".into();
+                    "Файлы используются. Закройте все окна Lira и повторите попытку.".into();
             }
             for (k, (x, y, w, h)) in s.controls() {
                 assert!(x >= 0 && y >= 0 && x + w <= W && y + h <= H);

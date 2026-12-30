@@ -113,7 +113,7 @@ impl App {
         for x in [39, 100] {
             c.poly(&[(x - 4, 19), (x + 4, 19), (x, 24)], 0xffaaaaaa);
         }
-        c.hit((4, 4, 44, 33), A::Menu, "Меню Лиры");
+        c.hit((4, 4, 44, 33), A::Menu, "Меню Lira");
         c.workspace_icon(ws.icon, 76, 21, COLORS[ws.color]);
         c.hit(
             (58, 5, 51, 32),
@@ -332,7 +332,7 @@ impl App {
             } else if self.staged.is_some() {
                 "Разрешения…"
             } else {
-                "Установить в Лиру"
+                "Установить в Lira"
             };
             c.rect(
                 rect,
@@ -380,7 +380,7 @@ impl App {
             A::RightMenu,
             (w - 106, 46, 31, 32),
             0xe712,
-            "Меню Лиры",
+            "Меню Lira",
             WHITE,
         );
         self.people.me.avatar(c, w - 33, 49, 26);
@@ -528,7 +528,7 @@ impl App {
             A::NewGroup => "Новая группа",
             A::EditGroup(_) => "Переименовать группу",
             A::EditDial(_) => "Название плитки",
-            _ => "Лира",
+            _ => "Lira",
         };
         c.text(title, (x + 16, 94, 249, 42), 18, WHITE, 1, false);
         c.button(
@@ -696,7 +696,7 @@ impl App {
                 for (i, (on, a, t)) in [
                     (m.protect, A::Protect, "Фильтр рекламы и трекеров"),
                     (m.strict, A::Strict, "Строгая защита WebView2"),
-                    (m.remember, A::Remember, "Вести историю Лиры"),
+                    (m.remember, A::Remember, "Вести историю Lira"),
                     (m.restore, A::Restore, "Восстанавливать вкладки"),
                 ]
                 .into_iter()
@@ -735,7 +735,7 @@ impl App {
                     0,
                     false,
                 );
-                row(c, 406, A::Clear, 0xe74d, "Очистить историю Лиры", false);
+                row(c, 406, A::Clear, 0xe74d, "Очистить историю Lira", false);
                 row(
                     c,
                     446,

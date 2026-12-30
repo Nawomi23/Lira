@@ -10,6 +10,56 @@ struct Test {
 }
 thread_local! {static TEST:RefCell<Test>=const{RefCell::new(Test{step:0,ticks:0,url:String::new(),tab:0})};}
 thread_local! {static STARTED:std::cell::Cell<Option<Instant>>=const{std::cell::Cell::new(None)};}
+const SITES: [(&str, &str); 3] = [
+    ("YouTube", "https://www.youtube.com/"),
+    ("RUTUBE", "https://rutube.ru/"),
+    ("Telegram", "https://web.telegram.org/"),
+];
+// Only timing numbers and flags from a disposable session, never URLs,
+// document text, account details or cookies.
+unsafe fn site_metrics(a: &App, run: u64) {
+    let Some(v) = a.views.get(&a.active()) else {
+        return;
+    };
+    let script = wide(
+        r#"(()=>{
+        const n=performance.getEntriesByType('navigation')[0];
+        if(!n)return [];
+        const f=performance.getEntriesByName('first-contentful-paint','paint')[0];
+        const h=location.hostname;
+        const site = h.startsWith('consent.')?4:h.endsWith('youtube.com')?1:h.endsWith('rutube.ru')?2:h.endsWith('telegram.org')?3:0;
+        const dialog=Array.from(document.querySelectorAll('ytd-consent-bump-v2-lightbox, form[action*="consent.youtube"], form[action*="consent.google"]')).some(d=>d.getClientRects().length&&d.offsetHeight>60);
+        return [performance.timeOrigin,n.responseStart,n.responseEnd,f?.startTime||0,
+          n.domContentLoadedEventEnd,n.loadEventEnd,n.domainLookupEnd-n.domainLookupStart,
+          n.connectEnd-n.connectStart,n.requestStart,n.responseStatus||0,site,+dialog,
+          +!!document.querySelector('a[href*="/video/"],a[href*="/watch?"],canvas,input[type=tel]'),
+          n.transferSize].map(x=>Math.round(Number(x)||0)).join(',');
+    })()"#,
+    );
+    let _ = v.web.ExecuteScript(
+        windows::core::PCWSTR(script.as_ptr()),
+        &webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |hr, data| {
+            if hr.is_ok() && data.len() < 240 {
+                if let Ok(values) = serde_json::from_str::<String>(&data) {
+                    let numbers = format!("[{values}]");
+                    if let Ok(metrics) = serde_json::from_str::<[i64; 14]>(&numbers) {
+                        report(&format!(
+                            "TIMING {run} {}",
+                            serde_json::to_string(&metrics).unwrap()
+                        ));
+                        return Ok(());
+                    }
+                }
+            }
+            report(&format!(
+                "NO_TIMING {run} ok={} len={}",
+                hr.is_ok(),
+                data.len()
+            ));
+            Ok(())
+        })),
+    );
+}
 pub(super) fn page_shown(reason: &str) {
     if let Some(start) = STARTED.take() {
         report(&format!("OPEN {reason} {}", start.elapsed().as_micros()));
@@ -168,7 +218,7 @@ unsafe fn preferences_fit(a: &mut App) -> bool {
         for (width, height) in [(800, 555), (1024, 620), (1920, 1040)] {
             a.w = width;
             a.h = height;
-            let mut c = Canvas::new(dc, a.px(1000), a.px(660), a.scale, Action::None);
+            let mut c = Canvas::new(dc, a.px(1100), a.px(870), a.scale, Action::None);
             for rail in [true, false] {
                 a.model.rail = rail;
                 let (x, y, w, h) = a.pop_rect();
@@ -701,6 +751,19 @@ pub unsafe fn run(a: &mut App) {
   match s.step{
    0=>{
     report("Session initialized");
+    if std::env::args().any(|arg|arg=="--check-links"){
+        s.url=format!("{}jade#external",start());
+        s.tab=id;
+        if links_win::forward(a.hwnd,"file:///invalid") || !links_win::forward(a.hwnd,&s.url){
+           report("FAIL protocol forwarding");PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+        }
+        s.step=117;s.ticks=0;return
+    }
+    if std::env::args().any(|arg|arg=="--check-sites"){
+        for (i,(name,url)) in SITES.iter().enumerate(){a.model.tiles_mut()[i]=Link::new(name,url);}
+        a.redraw();
+        s.tab=0;s.step=114;s.ticks=0;return
+    }
     if std::env::args().any(|arg|arg=="--check-launch"||arg=="--check-speed"){
         if std::env::var_os("LIRA_SMOKE_SECONDARY").is_none(){report("FAIL second monitor required");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
         SetWindowPos(a.hwnd,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
@@ -1027,7 +1090,7 @@ pub unsafe fn run(a: &mut App) {
    9=>{
     if !idle||link.title!="Local style applied"{return}
     a.action(Action::Extensions);
-    let Some(e)=a.extensions.iter().find(|e|e.title=="Лира · Чтение")else{return};
+    let Some(e)=a.extensions.iter().find(|e|e.title=="Lira · Чтение")else{return};
     if privacy::change(e,true).is_err(){return}
    },
    10=>{
@@ -1229,7 +1292,7 @@ pub unsafe fn run(a: &mut App) {
     let other=a.people.others[0].id;
     a.action(Action::OpenPerson(other));
     late(Event::Notice("wrong profile"));
-    if a.people.me.id!=other || a.hwnd!=hwnd || text_of(hwnd)!="Лира" || a.model.look.art_accent!=2 || a.model.look.portrait_scale!=2 || a.model.engine!=2 || !a.model.strict || !a.model.history.is_empty() || !a.model.closed.is_empty() || !a.model.look.notes.is_empty() || !a.dir.ends_with(other.to_string()) || QUEUE.with_borrow(|q|q.iter().any(|e|matches!(e,Event::Notice("wrong profile")))){report("FAIL settings inheritance, profile boundary, window or title");return}
+    if a.people.me.id!=other || a.hwnd!=hwnd || text_of(hwnd)!="Lira" || a.model.look.art_accent!=2 || a.model.look.portrait_scale!=2 || a.model.engine!=2 || !a.model.strict || !a.model.history.is_empty() || !a.model.closed.is_empty() || !a.model.look.notes.is_empty() || !a.dir.ends_with(other.to_string()) || QUEUE.with_borrow(|q|q.iter().any(|e|matches!(e,Event::Notice("wrong profile")))){report("FAIL settings inheritance, profile boundary, window or title");return}
     report("PASS inherited preferences, isolated history/notes, stale event rejected, stable HWND and title");
     a.model.look.art_accent=1;
     a.go(&format!("{}indigo",s.url));a.sync();s.tab=a.active();
@@ -1241,9 +1304,9 @@ pub unsafe fn run(a: &mut App) {
     let other=a.people.me.id;
     for _ in 0..3{
         a.action(Action::OpenPerson(0));
-        if a.hwnd!=hwnd || text_of(hwnd)!="Лира" || a.people.me.id!=0 || a.model.look.notes.len()!=1 || a.model.look.art_accent!=2 || !a.model.history.iter().any(|l|l.title=="Jade") || a.model.history.iter().any(|l|l.title=="Indigo"){report("FAIL original profile restore");return}
+        if a.hwnd!=hwnd || text_of(hwnd)!="Lira" || a.people.me.id!=0 || a.model.look.notes.len()!=1 || a.model.look.art_accent!=2 || !a.model.history.iter().any(|l|l.title=="Jade") || a.model.history.iter().any(|l|l.title=="Indigo"){report("FAIL original profile restore");return}
         a.action(Action::OpenPerson(other));
-        if a.hwnd!=hwnd || text_of(hwnd)!="Лира" || a.people.me.id!=other || a.model.look.art_accent!=1 || !a.model.history.iter().any(|l|l.title=="Indigo") || a.model.history.iter().any(|l|l.title=="Jade"){report("FAIL secondary profile restore");return}
+        if a.hwnd!=hwnd || text_of(hwnd)!="Lira" || a.people.me.id!=other || a.model.look.art_accent!=1 || !a.model.history.iter().any(|l|l.title=="Indigo") || a.model.history.iter().any(|l|l.title=="Jade"){report("FAIL secondary profile restore");return}
     }
     a.action(Action::OpenPerson(0));
     a.go(&format!("{}jade",s.url));a.sync();
@@ -1252,6 +1315,38 @@ pub unsafe fn run(a: &mut App) {
     if !idle || link.title!="Jade" || a.people.me.id!=0{return}
     report("PASS eight switches, two WebView2 profiles, isolated settings and history, restored navigation. DONE");
     KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+   },
+   117=>{
+       if !idle || link.title!="Jade"{return}
+       if link.url!=s.url || s.tab==id || a.model.get(s.tab).is_none(){
+          report("FAIL protocol lost tab or fragment");
+       }else{ report("PASS external link opened in new tab, rejected file link. DONE"); }
+       KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+   },
+   114=>{
+       if s.tab==12 {
+           report("Site observation DONE"); KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+       }
+       if a.env.is_none() && !a.starting {a.starting=init(&a.dir.join("Web").to_string_lossy()).is_ok();}
+       if a.spare.is_none(){a.prime();return}
+       if s.ticks<3{return}
+       if !link.url.is_empty(){report("FAIL unexpected navigation");KillTimer(a.hwnd,3);return}
+       let site=(s.tab%3) as usize;
+       let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+       let start=Instant::now();
+
+       STARTED.set(Some(start));
+       a.action(Action::Dial(site));
+       report(&format!("SITE {} {} {epoch}",s.tab,SITES[site].0));
+   },
+   115=>{
+       if s.ticks<23 || (s.ticks<60 && (!idle || STARTED.get().is_some())){return}
+       if STARTED.get().is_some(){report("MISS first paint");}
+       site_metrics(a,s.tab);
+   },
+   116=>{
+       if s.ticks<3{return}
+       a.action(Action::Close(id));s.tab+=1;s.step=114;s.ticks=0;return
    },
    112=>{
        if a.env.is_none() && !a.starting {

@@ -97,8 +97,10 @@ fn custom_location_and_real_shortcut_in_temporary_directory() {
     let folder = p.base.join("links");
     unsafe {
         link(&folder, &exe).unwrap();
+        fs::rename(folder.join("Lira.lnk"), folder.join("Лира.lnk")).unwrap();
         link(&folder, &exe).unwrap();
         assert!(link(&folder, &p.root.join("Other.exe")).is_err());
     }
-    assert!(folder.join("Лира.lnk").exists());
+    assert!(folder.join("Lira.lnk").exists());
+    assert!(!folder.join("Лира.lnk").exists());
 }

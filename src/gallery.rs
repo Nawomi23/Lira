@@ -20,7 +20,7 @@ pub const ITEMS:[Addon;6]=[
 pub fn prepare(dir: &Path, index: usize) -> std::io::Result<PathBuf> {
     let item = &ITEMS[index];
     let folder = dir.join("Addons").join(item.slug);
-    let m = serde_json::json!({"manifest_version":3,"version":"1.0","name":format!("Лира · {}",item.title),"description":item.desc,"content_scripts":[{"matches":["http://*/*","https://*/*"],"css":["style.css"],"run_at":"document_start"}]});
+    let m = serde_json::json!({"manifest_version":3,"version":"1.0","name":format!("Lira · {}",item.title),"description":item.desc,"content_scripts":[{"matches":["http://*/*","https://*/*"],"css":["style.css"],"run_at":"document_start"}]});
     std::fs::create_dir_all(&folder)?;
     std::fs::write(folder.join("style.css"), item.css)?;
     std::fs::write(folder.join("manifest.json"), serde_json::to_vec_pretty(&m)?)?;
@@ -43,7 +43,10 @@ impl App {
     pub fn card_action(&self, i: usize) -> A {
         self.extensions
             .iter()
-            .position(|e| e.title == format!("Лира · {}", ITEMS[i].title))
+            .position(|e| {
+                e.title == format!("Lira · {}", ITEMS[i].title)
+                    || e.title == format!("Лира · {}", ITEMS[i].title)
+            })
             .map_or(A::GetAddon(i), A::ToggleExt)
     }
     pub fn gallery(&self, c: &mut Canvas) {
@@ -76,7 +79,7 @@ impl App {
         };
         c.text(
             if catalog {
-                "Каталог расширений Лиры"
+                "Каталог расширений Lira"
             } else {
                 "Расширения"
             },
@@ -206,7 +209,7 @@ impl App {
             } else if self.staged.is_some() {
                 "Разрешения…"
             } else {
-                "Установить в Лиру"
+                "Установить в Lira"
             };
             btn(
                 c,
@@ -263,7 +266,7 @@ impl App {
             false,
         );
         c.text(
-            "На странице расширения нажми «Установить в Лиру».",
+            "На странице расширения нажми «Установить в Lira».",
             (x + 182, y + 394, w - 199, 23),
             12,
             DIM,

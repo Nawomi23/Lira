@@ -92,8 +92,8 @@ impl App {
             }
             A::Notes => return (self.w - 380, self.h - 418, 356, 346),
             A::Settings => {
-                let w = (self.w - 30).clamp(580, 828);
-                let h = (self.h - 98).clamp(390, 690);
+                let w = (self.w - 30).clamp(580, 1010);
+                let h = (self.h - 98).clamp(390, 760);
                 let top = ((self.h - h) / 2).max(84).min(self.h - h - 6).max(0);
                 return ((self.w - w) / 2, top, w, h);
             }
@@ -297,15 +297,16 @@ impl App {
             }
         }
         if matches!(self.panel, A::Settings | A::Notes) {
-            let (top, width) = if self.panel == A::Settings {
-                (68, w - 60)
+            let (left, top, width) = if self.panel == A::Settings {
+                let (sx, sy, sw, _) = settings::search_box(w);
+                (sx + 38, sy + 8, sw - 52)
             } else {
-                (58, w - 87)
+                (28, 58, w - 87)
             };
             SetWindowPos(
                 self.edit,
                 HWND_TOP,
-                self.px(x + 28),
+                self.px(x + left),
                 self.px(y + top),
                 self.px(width),
                 self.px(21),
