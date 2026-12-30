@@ -60,18 +60,16 @@ impl App {
                 );
             } else if self.views.get(&id).is_none_or(|v| v.first_frame.is_some()) {
                 c.rect((0, 0, w + 1, h + 1), 0, BG);
-                c.text(
-                    if self.broken {
-                        "Повторить — F5   ·   Выйти — Esc"
-                    } else {
-                        "Загрузка страницы…"
-                    },
-                    (0, h / 2 - 20, w, 40),
-                    16,
-                    WHITE,
-                    1,
-                    true,
-                );
+                if self.broken {
+                    c.text(
+                        "Повторить — F5   ·   Выйти — Esc",
+                        (0, h / 2 - 20, w, 40),
+                        16,
+                        WHITE,
+                        1,
+                        true,
+                    );
+                }
             }
             return;
         }
@@ -90,19 +88,13 @@ impl App {
                     .filter(|((x, y, _, _), _, _)| *x >= left && *y >= 84)
                     .cloned(),
             );
-        } else if view.is_some_and(|v| v.first_frame.is_none()) {
-            c.rect((left, 84, w - left + 1, h - 83), 0, BG);
+        } else if self.model.current_tab().link.url.is_empty() {
+            self.start(c, (left, 84, w - left, h - 84));
         } else {
-            if self.model.current_tab().link.url.is_empty() {
-                self.start(c, (left, 84, w - left, h - 84));
-            } else {
-                c.rect((left, 84, w - left, h - 84), 0, BG);
+            c.rect((left, 84, w - left + 1, h - 83), 0, BG);
+            if self.broken && view.is_none_or(|v| v.first_frame.is_some()) {
                 c.text(
-                    if self.broken {
-                        "Не удалось открыть страницу. Повторить — F5"
-                    } else {
-                        "Загрузка страницы…"
-                    },
+                    "Не удалось открыть страницу. Повторить — F5",
                     (left, h / 2 - 20, w - left, 42),
                     18,
                     DIM,

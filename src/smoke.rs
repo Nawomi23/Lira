@@ -448,6 +448,45 @@ unsafe fn damage_regression(a: &mut App) -> bool {
     ok
 }
 
+unsafe fn loading_surface_regression(a: &mut App) -> bool {
+    let (id, full, broken) = (a.active(), a.full, a.broken);
+    let original = a.model.current_tab().link.clone();
+    a.model.edit(id).unwrap().link = Link::new("", "https://example.org/");
+    let dc = GetDC(a.hwnd);
+    let mut out = Canvas::new(dc, a.px(a.w + 1), a.px(a.h + 1), a.scale, Action::None);
+    ReleaseDC(a.hwnd, dc);
+    let ok = [false, true].into_iter().all(|fullscreen| {
+        a.full = fullscreen;
+        [false, true].into_iter().all(|error| {
+            a.broken = error;
+            a.render(&mut out);
+            let Some((pixels, stride)) = out.raster() else {
+                return false;
+            };
+            let x = a.px(a.w / 2 - 200) as usize * 4;
+            let y = a.px(a.h / 2 - 30) as usize;
+            let width = a.px(400) as usize * 4;
+            let background = &pixels[y * stride + x..y * stride + x + 3];
+            let has_text = pixels
+                .chunks_exact(stride)
+                .skip(y)
+                .take(a.px(60) as usize)
+                .any(|row| {
+                    row[x..x + width]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| &p[..3] != background)
+                });
+            has_text == error
+        })
+    });
+    a.model.edit(id).unwrap().link = original;
+    a.full = full;
+    a.broken = broken;
+    ok
+}
+
 unsafe fn transition_regression(a: &mut App) -> bool {
     use Action as A;
     let old = a.model.clone();
@@ -686,6 +725,8 @@ pub unsafe fn run(a: &mut App) {
     if !a.portrait.get().is_some_and(|p|p.is_some())||![Action::CenterSubmit,Action::Engines,Action::Notes,Action::Dial(3),Action::AddDial,Action::Prefs(0)].iter().all(|act|a.hits.iter().any(|e|e.1==*act)){report("FAIL art homepage");return}
     if !damage_regression(a){report("FAIL native update regions and panel placement");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
     report("PASS native update regions, panel bounds, full-frame and hit-test parity");
+    if !loading_surface_regression(a){report("FAIL loading surface or missing error text");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+    report("PASS plain loading surface and visible error text in windowed and fullscreen modes");
     if !transition_regression(a){report("FAIL panel transitions, workspace editor or avatar");return}
     report("PASS home pixels after two new tabs, settings Back and repeated panel swaps, rail bounds, edit pencils, inactive workspace rename, avatar crop/save/remove");
     if !hover_regression(a){report("FAIL hover pixel regression");return}
