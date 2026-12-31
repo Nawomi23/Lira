@@ -1902,15 +1902,15 @@ impl App {
                     #[cfg(feature = "smoke")]
                     let v = {
                         let mut v = v;
-                        if std::env::args().any(|arg| arg == "--check-playback")
-                            || std::env::current_exe().is_ok_and(|p| {
-                                p.file_stem().is_some_and(|s| {
-                                    s.to_string_lossy()
-                                        .to_ascii_lowercase()
-                                        .starts_with("lira-island-")
-                                })
+                        if std::env::args().any(|arg| {
+                            matches!(arg.as_str(), "--check-playback" | "--check-host-video")
+                        }) || std::env::current_exe().is_ok_and(|p| {
+                            p.file_stem().is_some_and(|s| {
+                                s.to_string_lossy()
+                                    .to_ascii_lowercase()
+                                    .starts_with("lira-island-")
                             })
-                        {
+                        }) {
                             v.command(Action::Mute(id));
                         }
                         v
@@ -2996,7 +2996,9 @@ fn main() {
         let d = GetDpiForSystem() as i32;
         let mut r = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut r as *mut RECT).cast(), 0);
-        let secondary = smoke && std::env::var_os("LIRA_SMOKE_SECONDARY").is_some();
+        let background = std::env::args().any(|a| a == "--background-window");
+        let secondary = (smoke && std::env::var_os("LIRA_SMOKE_SECONDARY").is_some())
+            || (background && std::env::args().any(|a| a == "--secondary-window"));
         if secondary {
             unsafe extern "system" fn other(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
                 let mut info = MONITORINFO {
@@ -3035,7 +3037,7 @@ fn main() {
             (820 * d / 96).min(r.bottom - r.top - 30)
         };
         let hwnd = CreateWindowExW(
-            if secondary {
+            if secondary && smoke {
                 WS_EX_NOACTIVATE
                     | if std::env::args().any(|arg| arg == "--check-switches") {
                         WS_EX_APPWINDOW
@@ -3066,7 +3068,6 @@ fn main() {
             return;
         }
         MAIN.set(hwnd);
-        let background = std::env::args().any(|a| a == "--background-window");
         let splash = if !preview && !smoke && !lab && !background {
             splash::Splash::show(hwnd, r)
         } else {

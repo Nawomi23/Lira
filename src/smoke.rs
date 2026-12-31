@@ -858,18 +858,173 @@ fn sample_document(ext: &str) -> String {
     }
 }
 const DOC_EXT: [&str; 7] = [".htm", ".html", ".shtml", ".svg", ".mht", ".mhtml", ".pdf"];
+// Observe public video pages only in the disposable, muted test profile.
+unsafe fn host_video(a: &mut App, s: &mut Test) {
+    let yt = std::env::args().any(|a| a == "--host-youtube");
+    let site = if yt { "YouTube" } else { "RUTUBE" };
+    let end = |note: &str| {
+        report(&format!("HOST {site} {note}"));
+        KillTimer(a.hwnd, 3);
+        PostMessageW(a.hwnd, WM_CLOSE, 0, 0);
+    };
+    let Some(m) = window::monitor(a.hwnd).filter(|m| m.dwFlags & 1 == 0) else {
+        end("FAIL secondary monitor");
+        return;
+    };
+    if s.step == 200 {
+        if s.ticks == 1 {
+            let r = m.rcWork;
+            SetWindowPos(
+                a.hwnd,
+                HWND_TOP,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            a.layout();
+            a.redraw();
+            report(&format!("HOST {site} home"));
+        }
+        if s.ticks < 35 {
+            return;
+        }
+        footprint(a, "home");
+        a.go(if yt && std::env::args().any(|a| a == "--host-long") {
+            "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+        } else if yt {
+            "https://www.youtube.com/watch?v=M7lc1UVf-VE"
+        } else {
+            "https://rutube.ru/video/9c958575bc3374b385e813b3fa40f027/"
+        });
+        a.sync();
+        report(&format!("HOST {site} loading"));
+        s.step = 201;
+        s.ticks = 0;
+        return;
+    }
+    let id = a.active();
+    let Some(v) = a.views.get(&id) else { return };
+    if !v.muted {
+        end("FAIL unmuted");
+        return;
+    }
+    if s.ticks.is_multiple_of(5) {
+        let js = wide(
+            r#"(()=>{const videos=Array.from(document.querySelectorAll('video')).sort((a,b)=>b.clientWidth-a.clientWidth);const v=videos[0];return {site:location.hostname,nav:performance.timeOrigin,stage:document.readyState,states:videos.slice(0,3).map(u=>[u.paused,u.duration,u.currentTime,u.clientWidth]),dialog:!!document.querySelector('[role=dialog]:not([hidden])'),ready:v?.readyState,time:v?.currentTime,paused:v?.paused,fs:!!document.fullscreenElement,view:[innerWidth,innerHeight],video:v&&[v.clientWidth,v.clientHeight],buttons:!document.fullscreenElement&&Array.from(document.querySelectorAll('button,[role=button]')).map(x=>[x.title,x.getAttribute('aria-label'),x.className].join(' ')).filter(s=>/fullscreen|во весь экран|полноэкран|full-screen|на весь экран/i.test(s)).slice(0,3).map(s=>s.slice(0,120)),blocked:!!document.querySelector('form[action*="consent.youtube"],#captcha,iframe[src*="recaptcha"]')}})()"#,
+        );
+        let _ = v.web.ExecuteScript(
+            windows::core::PCWSTR(js.as_ptr()),
+            &webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |hr, data| {
+                if hr.is_ok() && data.len() < 900 {
+                    report(&format!("HOST {site} {data}"));
+                }
+                Ok(())
+            })),
+        );
+    }
+    match s.step {
+        201 => {
+            if a.document_full == Some((id, false)) {
+                s.step = 202;
+                s.ticks = 0;
+                report(&format!("HOST {site} fullscreen"));
+                return;
+            }
+            if s.ticks > 200 {
+                end("FAIL fullscreen timeout");
+                return;
+            }
+            if s.ticks % 10 != 3 || !v.visible || (yt && s.ticks < 55) {
+                return;
+            }
+            let js = r#"(()=>{const v=Array.from(document.querySelectorAll('video')).sort((a,b)=>b.clientWidth-a.clientWidth)[0];if(!v||document.fullscreenElement||document.querySelector('#captcha,iframe[src*="recaptcha"]'))return;
+            // The clean test profile can receive YouTube's first-visit cookie prompt.
+            if(location.origin==='https://www.youtube.com'){
+                const reject=Array.from(document.querySelectorAll('button')).find(b=>b.getClientRects().length&&/^(Отклонить все|Reject all)$/i.test(b.innerText.trim()));
+                if(reject){reject.click();return}
+            }
+            if(v.paused){v.muted=true;v.play().catch(()=>{});return}
+            if(v.currentTime<0.25||v.readyState<2||document.readyState==='loading')return;
+            const btn=Array.from(document.querySelectorAll('button,[role=button]')).find(x=>x.getBoundingClientRect().width>0&&/fullscreen|во весь экран|полноэкран|full-screen|на весь экран/i.test([x.title,x.getAttribute('aria-label'),x.className].join(' ')));
+            if(btn)btn.click();})()"#;
+            let args = wide(&serde_json::json!({"expression":js,"userGesture":true}).to_string());
+            let _ = v.web.CallDevToolsProtocolMethod(
+                windows::core::w!("Runtime.evaluate"),
+                windows::core::PCWSTR(args.as_ptr()),
+                None,
+            );
+        }
+        202 => {
+            if s.ticks < 6 {
+                return;
+            }
+            let mut r = RECT::default();
+            GetWindowRect(a.hwnd, &mut r);
+            let screen = m.rcMonitor;
+            let mut b = windows::Win32::Foundation::RECT::default();
+            let _ = v.ctrl.Bounds(&mut b);
+            if !a.full
+                || !v.visible
+                || IsWindowVisible(a.bar) != 0
+                || IsWindowVisible(a.center) != 0
+                || r.left != screen.left
+                || r.top != screen.top
+                || r.right != screen.right
+                || r.bottom != screen.bottom
+                || b.top != 0
+                || b.left != 0
+                || b.right != screen.right - screen.left
+                || b.bottom != screen.bottom - screen.top
+            {
+                end("FAIL bounds");
+                return;
+            }
+            if s.ticks == 20 || s.ticks == 40 {
+                let bottom = WindowFromPoint(POINT {
+                    x: screen.left + (screen.right - screen.left) / 2,
+                    y: screen.bottom - 3,
+                });
+                let clear = GetAncestor(bottom, GA_ROOT) == a.hwnd;
+                report(&format!(
+                    "HOST {site} {}x{} bottom={clear}",
+                    b.right, b.bottom
+                ));
+                footprint(a, "fullscreen");
+            }
+            if s.ticks >= 52 {
+                a.action(Action::Escape);
+                s.step = 203;
+                s.ticks = 0;
+            }
+        }
+        203 => {
+            if s.ticks < 9 {
+                return;
+            }
+            if a.full || a.document_full.is_some() || IsWindowVisible(a.bar) == 0 {
+                end("FAIL restore");
+                return;
+            }
+            end("bounds + restore DONE");
+        }
+        _ => {}
+    }
+}
 pub unsafe fn run(a: &mut App) {
     TEST.with_borrow_mut(|s|{
   let id=a.active();let link=a.model.current_tab().link.clone();
   let idle=a.views.get(&id).is_some_and(|v|!v.busy && v.first_frame.is_none());
   s.ticks+=1;
-  if s.ticks>140{
+  if s.ticks>140 && s.step!=201{
    report(&format!("FAIL step {} (busy {}, flag {}, views {}, title {:?}, ext {}, blocks {}, note {})",s.step,!idle,a.broken,a.views.len(),link.title,a.extensions.len(),a.counter.get(),a.note));
    KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
   }
   match s.step{
    0=>{
     report("Session initialized");
+    if std::env::args().any(|arg|arg=="--check-host-video"){s.step=200;s.ticks=0;return}
     if std::env::args().any(|arg|arg=="--check-window"){
         ShowWindow(a.hwnd,SW_SHOW);
         set(a.center,"Lira test");s.step=190;s.ticks=0;return
@@ -1523,6 +1678,7 @@ pub unsafe fn run(a: &mut App) {
        if s.ticks<3{return}
        a.action(Action::Close(id));s.tab+=1;s.step=114;s.ticks=0;return
    },
+   200..=203=>{host_video(a,s);return},
    190=>{
       if s.ticks<2{return}
       if IsIconic(a.hwnd)!=0||IsWindowVisible(a.center)==0||IsWindowVisible(a.bar)==0||text_of(a.center)!="Lira test"{
