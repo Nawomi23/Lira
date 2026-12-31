@@ -229,6 +229,7 @@ pub struct View {
     probe: Option<Instant>,
     last_bounds: Option<RECT>,
     pub audio: bool,
+    low_memory: bool,
     pub muted: bool,
     pub downloads: usize,
     pub back: bool,
@@ -376,6 +377,17 @@ impl View {
                     if allowed(&s) || super::documents::matches(&permitted.borrow(), &s) {
                         post(Event::Web(id, gen, Change::Url(s)))
                     }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |web, _| {
+                if let Some(web) = web {
+                    let mut state = BOOL(0);
+                    web.ContainsFullScreenElement(&mut state)?;
+                    post(Event::Web(id, gen, Change::Fullscreen(state.as_bool())));
                 }
                 Ok(())
             })),
@@ -608,6 +620,7 @@ impl View {
             last_bounds: None,
             icon: None,
             audio: false,
+            low_memory: false,
             muted: false,
             downloads: 0,
             back: false,
@@ -798,7 +811,26 @@ impl View {
             // finish compositing its last frame after SetIsVisible(false).
         }
     }
+    // Keep the DOM, navigation stack and form state. Older runtimes can
+    // ignore this optional hint and continue using normal tab suspension.
+    pub unsafe fn low_memory(&mut self, low: bool) {
+        if self.low_memory == low {
+            return;
+        }
+        if let Ok(page) = self.web.cast::<ICoreWebView2_19>() {
+            let level = if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
+            let _ = page.SetMemoryUsageTargetLevel(level);
+        }
+        self.low_memory = low;
+    }
     pub unsafe fn show(&mut self, on: bool, bounds: RECT) {
+        if on {
+            self.low_memory(false);
+        }
         if !on && self.visible && self.park() {
             self.release_surface();
             return;
@@ -831,6 +863,7 @@ impl View {
             return;
         }
         if on {
+            self.low_memory(false);
             self.previewing = self.park();
         } else {
             self.previewing = false;
@@ -909,6 +942,7 @@ impl View {
             .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
     pub unsafe fn resume(&mut self) {
+        self.low_memory(false);
         if let Ok(v) = self.web.cast::<ICoreWebView2_3>() {
             let _ = v.Resume();
         }
@@ -946,6 +980,11 @@ impl View {
         self.back = b.as_bool();
         let _ = self.web.CanGoForward(&mut b);
         self.forward = b.as_bool();
+    }
+    pub unsafe fn exit_document_fullscreen(&self) {
+        let js =
+            super::wide("if(document.fullscreenElement) document.exitFullscreen().catch(()=>{});");
+        let _ = self.web.ExecuteScript(PCWSTR(js.as_ptr()), None);
     }
     pub unsafe fn sound(&mut self) {
         if let Ok(v) = self.web.cast::<ICoreWebView2_8>() {
@@ -1004,6 +1043,7 @@ pub enum PaintState {
     Shell(u64),
 }
 pub enum Change {
+    Fullscreen(bool),
     EarlyPaint(String),
     Paint(Instant, PaintState),
     Start(u64),

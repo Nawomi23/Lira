@@ -156,23 +156,49 @@ impl App {
                 );
             }
             let inset = if hide_icon { 8 } else { 27 };
-            c.text(
+            let media = self.views.get(&t.id).filter(|v| v.audio || v.muted);
+            let inset = if media.is_some() { 31 } else { inset };
+            let compact = media.is_some() && !t.pin;
+            c.tab_title(
                 if art && t.link.url.is_empty() {
                     "Новая вкладка"
                 } else {
                     t.link.name()
                 },
-                (xx + inset, 5, tw - inset - 28, 31),
-                13,
+                (xx + inset, 7, tw - inset - if compact { 9 } else { 27 }, 28),
                 fg,
-                0,
-                false,
+                if on { 0xffcfcfcf } else { 0xff292929 },
             );
             c.hit(r, A::Tab(t.id), t.link.name());
+            if let Some(view) = media {
+                let badge = if hide_icon {
+                    (xx + 7, 12, 17, 17)
+                } else {
+                    (xx + 15, 7, 14, 14)
+                };
+                c.rect(badge, badge.2 / 2, 0xff85baff);
+                c.icon(
+                    if view.muted { 0xe74f } else { 0xe767 },
+                    badge,
+                    10,
+                    0xff102340,
+                );
+                c.hit(
+                    (badge.0 - 1, badge.1 - 1, badge.2 + 2, badge.3 + 2),
+                    A::Mute(t.id),
+                    if view.muted {
+                        "Включить звук"
+                    } else {
+                        "Выключить звук"
+                    },
+                );
+            }
             if t.pin {
                 c.icon(0xe718, (xx + tw - 29, 7, 23, 28), 12, fg);
             } else {
-                c.icon(0xe711, (xx + tw - 29, 10, 22, 22), 10, fg);
+                if !compact {
+                    c.icon(0xe711, (xx + tw - 29, 10, 22, 22), 10, fg);
+                }
                 c.hit(
                     (xx + tw - 29, 10, 22, 22),
                     A::Close(t.id),

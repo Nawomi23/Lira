@@ -6,6 +6,7 @@ mod file_types;
 mod island;
 mod media;
 mod model;
+mod tab_title;
 mod thumbs;
 mod web;
 mod workspace_icons;
@@ -241,6 +242,7 @@ mod window;
 const SPARE: u64 = u64::MAX;
 const WAKE: u32 = WM_APP + 23;
 const REPAINT: u32 = WM_APP + 25;
+const RESTORE_FIELDS: u32 = WM_APP + 26;
 const SCENE_READY: u32 = WM_APP + 24;
 const SHOP: &str = "https://chromewebstore.google.com/category/extensions?hl=ru";
 thread_local! {
@@ -325,6 +327,50 @@ unsafe fn text_of(h: HWND) -> String {
 unsafe fn set(h: HWND, s: &str) {
     SetWindowTextW(h, wide(s).as_ptr());
 }
+// A first mouse click copies the displayed page. Keyboard focus, partial
+// selections, search drafts and subsequent caret placement are left alone.
+unsafe extern "system" fn address_proc(
+    h: HWND,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+    uid: usize,
+    pending: usize,
+) -> isize {
+    use windows_sys::Win32::UI::{
+        Controls::EM_GETSEL,
+        Shell::{DefSubclassProc, SetWindowSubclass},
+    };
+    if msg == WM_LBUTTONDOWN {
+        SetWindowSubclass(
+            h,
+            Some(address_proc),
+            uid,
+            (GetFocus() != h && GetKeyState(VK_SHIFT as i32) >= 0) as usize,
+        );
+    } else if pending != 0
+        && matches!(
+            msg,
+            WM_LBUTTONUP | WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED
+        )
+    {
+        SetWindowSubclass(h, Some(address_proc), uid, 0);
+    }
+    let result = DefSubclassProc(h, msg, wp, lp);
+    if msg == WM_LBUTTONUP && pending != 0 && GetFocus() == h {
+        let selection = SendMessageW(h, EM_GETSEL, 0, 0) as u32;
+        if selection as u16 == (selection >> 16) as u16 {
+            APP.with(|app| {
+                if let Ok(state) = app.try_borrow() {
+                    if let Some(a) = state.as_ref() {
+                        a.copy_displayed_address();
+                    }
+                }
+            });
+        }
+    }
+    result
+}
 unsafe fn select_text(h: HWND) {
     SetFocus(h);
     SendMessageW(h, EM_SETSEL, 0, -1);
@@ -370,8 +416,7 @@ struct App {
     chrome_only: Cell<bool>,
     home_cached: bool,
     revealing: bool,
-    frame: Option<(i32, i32, f32, Canvas, Canvas)>,
-    highlight: Option<R>,
+    frame: Option<(i32, i32, f32, Canvas, Option<Canvas>)>,
     hot: Option<R>,
     hwnd: HWND,
     bar: HWND,
@@ -386,6 +431,8 @@ struct App {
     env: Option<Env>,
     spare: Option<Control>,
     warming: Option<u64>,
+    web_intent: Option<Instant>,
+    web_idle: Option<Instant>,
     starting: bool,
     building: HashMap<u64, u64>,
     seq: u64,
@@ -404,6 +451,8 @@ struct App {
     noted: Instant,
     broken: bool,
     full: bool,
+    document_full: Option<(u64, bool)>,
+    minimized: bool,
     window_before_full: WINDOWPLACEMENT,
     right_anchor: bool,
     pref_page: usize,
@@ -438,6 +487,7 @@ impl App {
             )
         };
         let bar = create();
+        windows_sys::Win32::UI::Shell::SetWindowSubclass(bar, Some(address_proc), 1, 0);
         let edit = create();
         let center = create();
         let create_popup = || {
@@ -513,7 +563,6 @@ impl App {
             home_cached: false,
             revealing: false,
             frame: None,
-            highlight: None,
             hot: None,
             hwnd,
             bar,
@@ -534,6 +583,8 @@ impl App {
             env: None,
             spare: None,
             warming: None,
+            web_intent: None,
+            web_idle: None,
             starting: false,
             building: HashMap::new(),
             seq: 0,
@@ -552,6 +603,8 @@ impl App {
             noted: Instant::now(),
             broken: false,
             full: false,
+            document_full: None,
+            minimized: false,
             window_before_full: WINDOWPLACEMENT::default(),
             right_anchor: false,
             pref_page: 0,
@@ -682,14 +735,21 @@ impl App {
                 let animated = self.effects() || self.hot.is_some();
                 self.draw_frame(dc, None, true);
                 ReleaseDC(self.hwnd, dc);
-                self.frame
-                    .as_ref()
-                    .map(|(_, _, _, base, c)| if animated { c.dc } else { base.dc })
+                self.frame.as_ref().map(|(_, _, _, base, c)| {
+                    if animated {
+                        c.as_ref().unwrap_or(base).dc
+                    } else {
+                        base.dc
+                    }
+                })
             }
         } else {
             None
         };
-        if self.model.current_tab().link.url.is_empty() && !self.model.look.hide_search {
+        if !self.full
+            && self.model.current_tab().link.url.is_empty()
+            && !self.model.look.hide_search
+        {
             let (x, y, w, _) = self.search_rect();
             if self.model.look.classic {
                 place(self.center, x + 40, y + 15, w - 65);
@@ -821,6 +881,69 @@ impl App {
             .or(self.manager.as_ref())
             .and_then(|v| privacy::profile(v).ok())
     }
+    // Warm up on user intent, without navigating or sending typed text.
+    unsafe fn expect_navigation(&mut self) {
+        if self.preview || self.broken || !self.model.current_tab().link.url.is_empty() {
+            return;
+        }
+        self.web_intent = Some(Instant::now());
+        self.web_idle = None;
+        if self.env.is_none() && !self.starting {
+            self.starting = init(&self.dir.join("Web").to_string_lossy()).is_ok();
+        }
+        self.prime();
+    }
+    unsafe fn web_maintenance(&mut self) {
+        if self.env.is_none() {
+            return;
+        }
+        if self.web_intent.is_some_and(|t| t.elapsed().as_secs() < 8) {
+            self.prime();
+            return;
+        }
+        let expired = self.web_intent.take().is_some();
+        if self.starting
+            || !self.building.is_empty()
+            || self.need_profile.is_some()
+            || self.store_job.is_some()
+            || self.installing
+            || matches!(
+                self.panel,
+                Action::Extensions | Action::Catalog | Action::Privacy
+            )
+        {
+            self.web_idle = None;
+            return;
+        }
+        if !self.views.is_empty() {
+            self.web_idle = None;
+            if expired || IsIconic(self.hwnd) != 0 {
+                self.discard_spare();
+            }
+            return;
+        }
+        if !self.model.current_tab().link.url.is_empty() {
+            return;
+        }
+        // Briefly reuse Chromium across close/open sequences. Never evict
+        // a real tab (including sleeping pages, downloads and media).
+        if !expired
+            && self
+                .web_idle
+                .get_or_insert_with(Instant::now)
+                .elapsed()
+                .as_secs()
+                < 8
+        {
+            return;
+        }
+        self.discard_spare();
+        self.extensions.clear();
+        self.manager = None;
+        self.env = None;
+        self.youtube_warm = false;
+        self.web_idle = None;
+    }
     unsafe fn prime(&mut self) {
         let Some(env) = self.env.as_ref() else { return };
         if self.broken
@@ -867,6 +990,8 @@ impl App {
         {
             return;
         }
+        self.web_idle = None;
+        self.web_intent = None;
         if let Some(env) = &self.env {
             self.seq += 1;
             if let Some(ctrl) = self.spare.take() {
@@ -931,6 +1056,18 @@ impl App {
             );
         }
     }
+    unsafe fn copy_displayed_address(&self) {
+        let url = &self.model.current_tab().link.url;
+        if !url.is_empty() && text_of(self.bar) == *url {
+            SendMessageW(self.bar, EM_SETSEL, 0, -1);
+            #[cfg(feature = "smoke")]
+            if std::env::args().any(|arg| arg == "--smoke") {
+                smoke::COPIED.set(url.clone());
+                return;
+            }
+            links::write(self.hwnd, url);
+        }
+    }
     unsafe fn commit_address(&mut self) {
         if std::mem::take(&mut self.pending_address) {
             set(self.bar, &self.model.current_tab().link.url);
@@ -938,6 +1075,12 @@ impl App {
     }
     unsafe fn sync(&mut self) {
         let id = self.active();
+        if self
+            .document_full
+            .is_some_and(|(owner, _)| owner != id || self.model.current_tab().link.url.is_empty())
+        {
+            self.leave_video();
+        }
         // Keep the entire visible home surface intact across empty tabs.
         // Leave any existing damage from resize or a closing popup intact.
         let same_home = self.last != id
@@ -995,8 +1138,8 @@ impl App {
             if let Some(v) = self.views.get(&id).filter(|v| v.visible) {
                 v.focus();
             }
-            if self.model.current_tab().link.url.is_empty() {
-                self.prime();
+            if self.env.is_some() && self.model.current_tab().link.url.is_empty() {
+                self.expect_navigation();
             }
         }
     }
@@ -1281,6 +1424,10 @@ impl App {
     }
     unsafe fn action(&mut self, a: Action) {
         use Action as A;
+        if self.document_full.is_some() && matches!(a, A::Escape | A::Full) {
+            self.leave_video();
+            return;
+        }
         if self.space_target.is_some() && matches!(a, A::Escape | A::Scroll(_)) {
             self.dismiss_space_context();
             if a == A::Escape {
@@ -1305,6 +1452,7 @@ impl App {
                     | A::Group(_)
             )
         {
+            self.leave_video();
             self.set_fullscreen(false);
             if a == A::Escape {
                 return;
@@ -1512,7 +1660,7 @@ impl App {
    A::ResetSection(3)=>{self.model.engine=0;self.model.clock=true;let l=&mut self.model.look;l.search_size=0;l.clock_corner=0;l.timezone=0;l.no_launchers=false;l.hide_search=false;},
    A::ResetSection(11)=>{self.model.motion=true;let l=&mut self.model.look;l.hair=false;l.meteors=false;l.blink=false;l.motion_speed=0;l.wind=0;},
    A::Motion=>self.model.motion = !self.model.motion,
-   A::None=>return,A::Exit=>{PostMessageW(self.hwnd,WM_CLOSE,0,0);return},A::Mini=>{ShowWindow(self.hwnd,SW_MINIMIZE);return},
+   A::None=>return,A::Exit=>{PostMessageW(self.hwnd,WM_CLOSE,0,0);return},A::Mini=>{PostMessageW(self.hwnd,WM_SYSCOMMAND,SC_MINIMIZE as _,0);return},
    A::Full=>{self.set_fullscreen(!self.full);return},
    A::Max=>{
     let cmd=if IsZoomed(self.hwnd)!=0 {SC_RESTORE} else {SC_MAXIMIZE};
@@ -1686,7 +1834,9 @@ impl App {
                     self.say("WebView2 не запустился");
                 }
                 self.sync();
-                self.prime();
+                if self.web_intent.is_some() {
+                    self.prime();
+                }
             }
             Event::Ready(SPARE, g, c) => {
                 if self.warming != Some(g) {
@@ -1804,6 +1954,14 @@ impl App {
                     return;
                 };
                 match change {
+                    Change::Fullscreen(on) => {
+                        if on && !active {
+                            v.exit_document_fullscreen();
+                        } else {
+                            self.document_mode(id, on);
+                        }
+                        return;
+                    }
                     Change::EarlyPaint(key) => {
                         if active && v.accept_early(&key) {
                             self.present_page("event");
@@ -1929,12 +2087,18 @@ impl App {
                     Change::History => v.history(),
                     Change::Audio => {
                         v.sound();
+                        if v.audio {
+                            v.low_memory(false);
+                        }
                         if self.panel == Action::None {
                             self.refresh_toolbar();
                             return;
                         }
                     }
                     Change::Download(start) => {
+                        if start {
+                            v.low_memory(false);
+                        }
                         v.downloads = if start {
                             v.downloads + 1
                         } else {
@@ -1959,6 +2123,9 @@ impl App {
                     }
                     Change::Close => self.action(Action::Close(id)),
                     Change::Crashed(all) => {
+                        if all || active {
+                            self.document_mode(self.active(), false);
+                        }
                         if all {
                             self.views.clear();
                             self.manager = None;
@@ -2014,11 +2181,22 @@ impl App {
         }
     }
     unsafe fn tick(&mut self) {
-        self.prime();
+        self.web_maintenance();
+        // The scaled artwork already contains the decoded source image.
+        if self.panel == Action::None && self.art_cache.get_mut().is_some() {
+            self.portrait.take();
+        }
         self.cloud_tick();
         self.dashboard_tick();
         for (&id, v) in &mut self.views {
             v.poll_player(id);
+            if !v.asleep && !v.pending {
+                let low = v.idle()
+                    && v.seen.elapsed().as_secs() >= 20
+                    && !self.island.playing(id)
+                    && self.model.get(id).is_some_and(|tab| !tab.keep);
+                v.low_memory(low);
+            }
         }
         if self.dirty {
             if self.model.save(&self.dir).is_ok() {
@@ -2051,33 +2229,16 @@ impl App {
         if w < 10 || h < 10 {
             return;
         }
-        let (mut base, mut c) = match self.frame.take() {
+        let (mut base, overlay) = match self.frame.take() {
             Some((x, y, d, b, c)) if (w, h, self.scale) == (x, y, d) => (b, c),
             _ => {
                 self.chrome_only.set(false);
                 self.rebuild.set(true);
-                (
-                    Canvas::new(dc, w, h, self.scale, Action::None),
-                    Canvas::new(dc, w, h, self.scale, Action::None),
-                )
+                (Canvas::new(dc, w, h, self.scale, Action::None), None)
             }
         };
         let animate = self.effects();
         let refresh = self.rebuild.replace(false) || capture.is_some();
-        let blit = |dst, src, (x, y, a, b): R| {
-            BitBlt(
-                dst,
-                self.px(x),
-                self.px(y),
-                self.px(a + 1),
-                self.px(b + 1),
-                src,
-                self.px(x),
-                self.px(y),
-                SRCCOPY,
-            );
-        };
-        c.set_look(&self.model.look);
         if refresh {
             base.hits.clear();
             let reuse = self.chrome_only.replace(false)
@@ -2092,38 +2253,57 @@ impl App {
             self.home_cached = self.static_home();
             GdipFlush(base.g, 1);
             std::mem::swap(&mut self.hits, &mut base.hits);
-            if !animate && self.hot.is_none() && capture.is_none() {
-                if !prepare_only {
-                    BitBlt(dc, 0, 0, w, h, base.dc, 0, 0, SRCCOPY);
-                }
-                self.highlight = Some((0, 0, self.w + 1, self.h + 1));
-                self.frame = Some((w, h, self.scale, base, c));
-                return;
-            }
-            BitBlt(c.dc, 0, 0, w, h, base.dc, 0, 0, SRCCOPY);
-            self.highlight = None;
-        } else {
-            if !animate && self.hot.is_none() && capture.is_none() {
-                if !prepare_only {
-                    BitBlt(dc, 0, 0, w, h, base.dc, 0, 0, SRCCOPY);
-                }
-                self.frame = Some((w, h, self.scale, base, c));
-                return;
-            }
-            if animate {
-                BitBlt(c.dc, 0, 0, w, h, base.dc, 0, 0, SRCCOPY);
-            } else if let Some(r) = self.highlight {
-                blit(c.dc, base.dc, r);
-            }
         }
+        // Keep only the static page at rest. Hover highlights are confined
+        // to the title strip and never need a second full-size surface.
+        if !animate && self.hot.is_none() && capture.is_none() {
+            if !prepare_only {
+                BitBlt(dc, 0, 0, w, h, base.dc, 0, 0, SRCCOPY);
+            }
+            self.frame = Some((w, h, self.scale, base, None));
+            return;
+        }
+        let strip = !animate && !prepare_only && capture.is_none();
+        let height = if strip { h.min(self.px(44)) } else { h };
+        let mut c = if strip { None } else { overlay }
+            .unwrap_or_else(|| Canvas::new(dc, w, height, self.scale, Action::None));
+        c.set_look(&self.model.look);
+        BitBlt(c.dc, 0, 0, w, height, base.dc, 0, 0, SRCCOPY);
         if animate {
             self.animate_ink(&c);
         }
-        self.highlight = self.hot;
         // Hit boxes include padding for the pointer. They are never a paint primitive.
         if let Some(r) = self.hot {
             match self.hover {
-                Action::Close(_) => c.icon(0xe711, r, 10, 0xffff838c),
+                Action::Tab(id) | Action::Close(id) => {
+                    let close = matches!(self.hover, Action::Close(_));
+                    if self.views.get(&id).is_some_and(|v| v.audio || v.muted) {
+                        let bg = if id == self.active() {
+                            0xffcfcfcf
+                        } else {
+                            0xff292929
+                        };
+                        c.rect(r, 0, bg);
+                        c.icon(
+                            0xe711,
+                            r,
+                            10,
+                            if close {
+                                0xffff838c
+                            } else if id == self.active() {
+                                if self.model.look.classic {
+                                    0xff232323
+                                } else {
+                                    WHITE
+                                }
+                            } else {
+                                WHITE
+                            },
+                        );
+                    } else if close {
+                        c.icon(0xe711, r, 10, 0xffff838c);
+                    }
+                }
                 Action::Exit => c.icon(0xe8bb, r, 12, 0xffff717d),
                 _ => {}
             }
@@ -2132,9 +2312,12 @@ impl App {
         if let Some(path) = capture {
             c.save(path);
         } else if !prepare_only {
-            BitBlt(dc, 0, 0, w, h, c.dc, 0, 0, SRCCOPY);
+            BitBlt(dc, 0, 0, w, height, c.dc, 0, 0, SRCCOPY);
+            if strip && height < h {
+                BitBlt(dc, 0, height, w, h - height, base.dc, 0, height, SRCCOPY);
+            }
         }
-        self.frame = Some((w, h, self.scale, base, c));
+        self.frame = Some((w, h, self.scale, base, (!strip).then_some(c)));
     }
     unsafe fn mouse(&mut self, msg: u32, x: i32, y: i32) {
         use Action as A;
@@ -2173,14 +2356,18 @@ impl App {
                 let h = match hit {
                     _ if msg == WM_MOUSELEAVE => A::None,
                     A::Bar | A::Center | A::CenterSubmit | A::Engines => A::None,
+                    A::Tab(id) | A::Mute(id)
+                        if self.views.get(&id).is_some_and(|v| v.audio || v.muted) =>
+                    {
+                        A::Tab(id)
+                    }
                     A::Close(_) | A::Exit => hit,
                     _ => A::None,
                 };
-                let found = self
-                    .hits
-                    .iter()
-                    .rev()
-                    .find(|p| p.1 == h && inside(p.0, x, y));
+                let found = self.hits.iter().rev().find(|p| match h {
+                    A::Tab(id) => p.1 == A::Close(id) && p.0 .1 == 10,
+                    _ => p.1 == h && inside(p.0, x, y),
+                });
                 let area = found.map(|p| p.0);
                 if h != self.hover || area != self.hot {
                     self.hover = h;
@@ -2201,6 +2388,9 @@ impl App {
             }
             WM_LBUTTONDOWN => {
                 self.hide_preview();
+                if matches!(hit, A::Dial(_)) {
+                    self.expect_navigation();
+                }
                 self.clicked_tab = if let A::Tab(t) = hit { Some(t) } else { None };
                 self.pressed = hit;
                 if matches!(hit, A::Widgets | A::WidgetMenu(_)) {
@@ -2235,6 +2425,10 @@ impl App {
                     (A::Space(i), A::Space(j)) if i != j => {
                         self.model.swap(i, j);
                         self.sync();
+                    }
+                    (A::Bar, A::Bar) => {
+                        self.copy_displayed_address();
+                        post(Event::Do(A::Bar));
                     }
                     (a, b) if a == b && a != A::None => post(Event::Do(a)),
                     _ => {
@@ -2395,7 +2589,29 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             }
             WM_SIZE => {
                 s.hide_preview();
+                if wp as u32 == SIZE_MINIMIZED || IsIconic(h) != 0 {
+                    s.minimized = true;
+                } else {
+                    s.layout();
+                    if std::mem::take(&mut s.minimized) {
+                        PostMessageW(h, RESTORE_FIELDS, 0, 0);
+                    }
+                }
+            }
+            RESTORE_FIELDS if IsIconic(h) == 0 => {
+                // Repaint native children after DWM has restored their parent.
                 s.layout();
+                s.redraw();
+                for edit in [s.bar, s.center, s.edit] {
+                    if IsWindowVisible(edit) != 0 {
+                        RedrawWindow(
+                            edit,
+                            null(),
+                            null_mut(),
+                            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME,
+                        );
+                    }
+                }
             }
             WM_MOVE => {
                 for v in s.views.values().filter(|v| v.visible) {
@@ -2475,6 +2691,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     && (wp >> 16) == EN_SETFOCUS as usize =>
             {
                 s.hide_preview();
+                if GetKeyState(VK_LBUTTON as i32) < 0 {
+                    s.expect_navigation();
+                }
                 s.redraw();
                 if s.floating() {
                     post(Event::Blur);
@@ -2485,6 +2704,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     && (wp >> 16) == EN_CHANGE as usize
                     && GetFocus() == lp as HWND =>
             {
+                if GetWindowTextLengthW(lp as HWND) > 0 {
+                    s.expect_navigation();
+                }
                 s.suggest()
             }
             WM_COMMAND if lp as HWND == s.center && (wp >> 16) == EN_KILLFOCUS as usize => {
@@ -2873,9 +3095,6 @@ fn main() {
         }
         if playback_lab {
             app.model = Session::default();
-        }
-        if !preview && !smoke && app.model.current_tab().link.url.is_empty() {
-            app.starting = init(&app.dir.join("Web").to_string_lossy()).is_ok();
         }
         if lab {
             app.model = Session::default();

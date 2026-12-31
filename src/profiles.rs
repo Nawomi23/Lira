@@ -344,6 +344,7 @@ impl App {
             next.center,
             next.edit,
             next.popup,
+            next.space_popup,
             next.island.window,
         ]
         .iter()
@@ -376,9 +377,6 @@ impl App {
         }
         *self = next;
         self.update_title();
-        if self.model.current_tab().link.url.is_empty() {
-            self.starting = init(&self.dir.join("Web").to_string_lossy()).is_ok();
-        }
         self.sync();
         self.redraw();
         Ok(())
@@ -390,6 +388,7 @@ impl App {
             self.edit,
             self.island.window,
             self.popup,
+            self.space_popup,
         ] {
             if !child.is_null() && IsWindow(child) != 0 {
                 DestroyWindow(child);

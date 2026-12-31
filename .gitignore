@@ -11,6 +11,7 @@
 /docs/*
 !/docs/technical.md
 !/docs/speed.md
+!/docs/resources.md
 !/docs/screens/
 /docs/screens/*
 !/docs/screens/home.png

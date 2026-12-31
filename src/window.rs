@@ -85,6 +85,34 @@ impl App {
         DeleteObject(self.font);
         self.font = f;
     }
+    // A site may enter fullscreen inside an existing F11 session.
+    pub unsafe fn document_mode(&mut self, id: u64, on: bool) {
+        if on {
+            if self.document_full.is_some() || self.active() != id {
+                return;
+            }
+            self.hide_preview();
+            self.dismiss_space_context();
+            let previous = self.full;
+            self.set_fullscreen(true);
+            if self.full {
+                self.document_full = Some((id, previous));
+            }
+        } else if let Some((owner, previous)) = self.document_full {
+            if owner == id {
+                self.document_full = None;
+                self.set_fullscreen(previous);
+            }
+        }
+    }
+    pub unsafe fn leave_video(&mut self) {
+        if let Some((id, _)) = self.document_full {
+            if let Some(view) = self.views.get(&id) {
+                view.exit_document_fullscreen();
+            }
+            self.document_mode(id, false);
+        }
+    }
     pub unsafe fn set_fullscreen(&mut self, on: bool) {
         if on == self.full {
             return;
@@ -130,6 +158,18 @@ impl App {
             SetWindowLongW(h, GWL_STYLE, (style | WS_THICKFRAME) as i32);
             SetWindowPlacement(h, &self.window_before_full);
             SetWindowPos(h, null_mut(), 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
+        }
+        // Scope the taskbar hint to this window, including on secondary monitors.
+        use windows::Win32::{
+            System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+            UI::Shell::{ITaskbarList2, TaskbarList},
+        };
+        if let Ok(taskbar) =
+            CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
+        {
+            if taskbar.HrInit().is_ok() {
+                let _ = taskbar.MarkFullscreenWindow(windows::Win32::Foundation::HWND(h), on);
+            }
         }
         let scale = GetDpiForWindow(h) as f32 / 96.;
         if scale != self.scale {

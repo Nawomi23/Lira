@@ -2,6 +2,7 @@ use super::*;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+thread_local! {pub(super) static COPIED:RefCell<String>=const{RefCell::new(String::new())};}
 struct Test {
     splash: HWND,
     step: i32,
@@ -869,6 +870,16 @@ pub unsafe fn run(a: &mut App) {
   match s.step{
    0=>{
     report("Session initialized");
+    if std::env::args().any(|arg|arg=="--check-window"){
+        ShowWindow(a.hwnd,SW_SHOW);
+        set(a.center,"Lira test");s.step=190;s.ticks=0;return
+    }
+    if std::env::args().any(|arg|arg=="--check-resources"){
+        SetWindowPos(a.hwnd, HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        UpdateWindow(a.hwnd);
+        report(&format!("RES client={}x{} dpi={}",a.w,a.h,a.scale));
+        s.tab=0;s.step=180;s.ticks=0;return
+    }
     if std::env::args().any(|arg|arg=="--check-documents"){
        ShowWindow(a.hwnd,SW_SHOWNOACTIVATE);
        s.tab=0;s.step=118;s.ticks=0;return
@@ -1511,6 +1522,109 @@ pub unsafe fn run(a: &mut App) {
    116=>{
        if s.ticks<3{return}
        a.action(Action::Close(id));s.tab+=1;s.step=114;s.ticks=0;return
+   },
+   190=>{
+      if s.ticks<2{return}
+      if IsIconic(a.hwnd)!=0||IsWindowVisible(a.center)==0||IsWindowVisible(a.bar)==0||text_of(a.center)!="Lira test"{
+         report("FAIL restored fields");PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+      }
+      if s.tab<8 {
+         a.action(Action::Mini);
+         PostMessageW(a.hwnd,WM_SYSCOMMAND,SC_RESTORE as _,0);
+         s.tab+=1;s.ticks=0;return
+      }
+      report("PASS restored both fields 8 cycles");
+      s.url=start();
+      a.model.tiles_mut()[0]=Link::new("Launch",&format!("{}jade",s.url));
+      a.action(Action::Dial(0));
+   },
+   191=>{
+      if !idle || link.title!="Jade"||!a.views[&id].visible{return}
+      SetFocus(a.hwnd);
+      PostMessageW(a.bar,WM_LBUTTONDOWN,1,0x0009000a);
+      PostMessageW(a.bar,WM_LBUTTONUP,0,0x0009000a);
+   },
+   192=>{
+      let range=SendMessageW(a.bar,windows_sys::Win32::UI::Controls::EM_GETSEL,0,0) as u32;
+      if range as u16!=0 || (range>>16) as usize!=link.url.encode_utf16().count() || !COPIED.with_borrow(|x|*x==link.url){
+         report(&format!("FAIL first click copy range {range}"));PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+      }
+      PostMessageW(a.bar,WM_LBUTTONDOWN,1,0x0009000a);
+      PostMessageW(a.bar,WM_LBUTTONUP,0,0x0009000a);
+   },
+   193=>{
+      let range=SendMessageW(a.bar,windows_sys::Win32::UI::Controls::EM_GETSEL,0,0) as u32;
+      if range as u16!=(range>>16) as u16{report("FAIL caret");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+      report("PASS first click copy (test clipboard), second click caret");
+      a.model.edit(id).unwrap().link.title="(531) 😱 Майнкрафт, но…".into();
+      a.views.get_mut(&id).unwrap().audio=true;
+      a.redraw();
+   },
+   194=>{
+      let Some((_,_,_,base,_))=a.frame.as_ref() else{return};
+      if !a.hits.iter().any(|h|h.1==Action::Mute(id)) {report("FAIL sound badge");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+      let colorful=(a.px(149)..a.px(223)).any(|x| (a.px(10)..a.px(33)).any(|y|{
+          let rgb=GetPixel(base.dc,x,y);
+          (rgb&255)>165 && ((rgb>>16)&255)<115
+      }));
+      if !colorful {report("FAIL no emoji color");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+      report("PASS color emoji pixels + mute hit target");
+      a.views.get_mut(&id).unwrap().audio=false;
+      a.views[&id].focus();
+      // Real fullscreen API with a simulated user gesture on the local test document only.
+      let args=wide(r#"{"expression":"document.body.appendChild(document.createElement('video')).requestFullscreen()","userGesture":true}"#);
+      let _=a.views[&id].web.CallDevToolsProtocolMethod(windows::core::w!("Runtime.evaluate"),windows::core::PCWSTR(args.as_ptr()),None);
+   },
+   195=>{
+       if a.document_full!=Some((id,false))||!a.full{return}
+       let mut r=RECT::default();GetWindowRect(a.hwnd,&mut r);
+       let m=window::monitor(a.hwnd).unwrap().rcMonitor;
+       let mut b=windows::Win32::Foundation::RECT::default();let _=a.views[&id].ctrl.Bounds(&mut b);
+       if IsWindowVisible(a.bar)!=0||IsWindowVisible(a.center)!=0||r.left!=m.left||r.top!=m.top||r.right!=m.right||r.bottom!=m.bottom||b.top!=0||b.left!=0||b.right!=m.right-m.left||b.bottom!=m.bottom-m.top{
+         report("FAIL video fullscreen bounds");PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+       }
+       a.views[&id].exit_document_fullscreen();
+   },
+   196=>{
+       if a.full||a.document_full.is_some()||IsWindowVisible(a.bar)==0{return}
+       report("PASS HTML video fullscreen covers monitor and restores address bar");
+       a.action(Action::Full);
+       let args=wide(r#"{"expression":"document.querySelector('video').requestFullscreen()","userGesture":true}"#);
+       let _=a.views[&id].web.CallDevToolsProtocolMethod(windows::core::w!("Runtime.evaluate"),windows::core::PCWSTR(args.as_ptr()),None);
+   },
+   197=>{
+       if a.document_full!=Some((id,true)){return}
+       a.action(Action::Escape);
+   },
+   198=>{
+       if s.ticks<3 || !a.full || a.document_full.is_some(){return}
+       a.action(Action::Full);
+       report("PASS video inside F11 and Escape. DONE");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+   },
+   180=>{
+       if s.ticks<24{return}
+       if s.tab==0 {
+           footprint(a,"home");
+           s.url=start();
+       }
+       if !link.url.is_empty(){report("FAIL expected home");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+       a.model.tiles_mut()[0]=Link::new("Launch",&format!("{}jade",s.url));
+       report(&format!("RES opening {} spare={}",s.tab,a.spare.is_some()));
+       STARTED.set(Some(Instant::now()));
+       a.action(Action::Dial(0));
+   },
+   181=>{
+       if !idle || link.title!="Jade" || !a.views[&id].visible || s.ticks<10{return}
+       if STARTED.get().is_some() || !check_presented(a){report("FAIL resource test web surface");PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+       footprint(a,"site");
+       a.action(Action::Close(id));s.tab+=1;
+       if s.tab<3{s.step=180;s.ticks=17;return}
+   },
+   182=>{
+       if s.ticks<75{return}
+       footprint(a,"after close");
+       report(&format!("RES after close spare={} manager={} views={}. DONE",a.spare.is_some(),a.manager.is_some(),a.views.len()));
+       KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
    },
    112=>{
        if a.env.is_none() && !a.starting {
