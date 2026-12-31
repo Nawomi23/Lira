@@ -651,6 +651,43 @@ unsafe fn transition_regression(a: &mut App) -> bool {
         }
         let current = a.active();
         let color = a.model.spaces[1].color;
+        a.pane(A::Spaces);
+        let parent = a.pop_rect();
+        // The native damage test hides the host. Check each child's own
+        // visibility flag independently of the host, as in that test.
+        let shown = |h| GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0;
+        for i in [1, 0, 2] {
+            a.action(A::SpaceContext(i, 126, 101));
+            if a.panel != A::Spaces
+                || a.space_target != Some(i)
+                || a.pop_rect() != parent
+                || a.active() != current
+                || !shown(a.space_popup)
+                || !shown(a.popup)
+            {
+                report("FAIL workspace list or child hidden after right click");
+                return false;
+            }
+            let mut list = Canvas::new(dc, a.px(parent.2), a.px(parent.3), a.scale, A::None);
+            a.compact(&mut list);
+            if !list.hits.iter().any(|e| e.1 == A::Space(i)) {
+                return false;
+            }
+        }
+        a.action(A::Escape);
+        if a.space_target.is_some()
+            || a.panel != A::Spaces
+            || shown(a.space_popup)
+            || !shown(a.popup)
+            || a.pop_rect() != parent
+        {
+            return false;
+        }
+        a.action(A::Escape);
+        if a.panel != A::None {
+            return false;
+        }
+        report("PASS nested workspace menu preserves list, selection and two-stage Escape");
         for (x, y) in [(12, 34), (a.w - 1, a.h - 1)] {
             a.action(A::SpaceContext(1, x, y));
             let (left, top, w, h) = a.pop_rect();
@@ -882,7 +919,7 @@ pub unsafe fn run(a: &mut App) {
     report("PASS native update regions, panel bounds, full-frame and hit-test parity");
     if !loading_surface_regression(a){report("FAIL loading surface or missing error text");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
     report("PASS plain loading surface and visible error text in windowed and fullscreen modes");
-    if !transition_regression(a){report("FAIL panel transitions, workspace editor or avatar");return}
+    if !transition_regression(a){report("FAIL panel transitions, workspace editor or avatar");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
     report("PASS home pixels after two new tabs, settings Back and repeated panel swaps, rail bounds, edit pencils, inactive workspace rename, avatar crop/save/remove");
     if !hover_regression(a){report("FAIL hover pixel regression");return}
     report("PASS hover pixels identical on 16 home and toolbar targets at 100%, 125%, 200%, only glyph changes on close, leave restores frame");

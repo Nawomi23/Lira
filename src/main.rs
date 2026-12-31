@@ -350,6 +350,10 @@ struct App {
     suggestions: Vec<(String, String, Option<u64>)>,
     choice: usize,
     popup: HWND,
+    space_popup: HWND,
+    space_target: Option<usize>,
+    space_hits: Vec<(R, Action, String)>,
+    space_hover: Action,
     pop_hits: Vec<(R, Action, String)>,
     pop_hover: Action,
     anim: Instant,
@@ -435,21 +439,25 @@ impl App {
         let bar = create();
         let edit = create();
         let center = create();
-        let popup = CreateWindowExW(
-            0,
-            wide("LiraPicker").as_ptr(),
-            null(),
-            WS_CHILD | WS_CLIPSIBLINGS,
-            0,
-            0,
-            0,
-            0,
-            hwnd,
-            null_mut(),
-            GetModuleHandleW(null()),
-            null(),
-        );
+        let create_popup = || {
+            CreateWindowExW(
+                0,
+                wide("LiraPicker").as_ptr(),
+                null(),
+                WS_CHILD | WS_CLIPSIBLINGS,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        };
 
+        let popup = create_popup();
+        let space_popup = create_popup();
         let font = window::edit_font(scale);
         for e in [bar, edit, center] {
             SendMessageW(e, WM_SETFONT, font as usize, 1);
@@ -481,6 +489,10 @@ impl App {
             page: 0,
             cue_engine: usize::MAX,
             popup,
+            space_popup,
+            space_target: None,
+            space_hits: vec![],
+            space_hover: Action::None,
             widget_point: None,
             suggestions: vec![],
             choice: 0,
@@ -988,6 +1000,7 @@ impl App {
         }
     }
     unsafe fn pane(&mut self, p: Action) {
+        self.dismiss_space_context();
         if p != Action::None {
             self.hide_preview();
         }
@@ -1267,6 +1280,12 @@ impl App {
     }
     unsafe fn action(&mut self, a: Action) {
         use Action as A;
+        if self.space_target.is_some() && matches!(a, A::Escape | A::Scroll(_)) {
+            self.dismiss_space_context();
+            if a == A::Escape {
+                return;
+            }
+        }
         if self.full
             && !matches!(
                 a,
@@ -1395,7 +1414,8 @@ impl App {
    },
    A::CopyLinks(i)=>{
     let links=self.model.spaces[i].tabs.iter().map(|t|t.link.url.as_str()).filter(|u|!u.is_empty()).collect::<Vec<_>>().join("\r\n");
-    self.say(if links::write(self.hwnd,&links){"Ссылки пространства скопированы"}else{"Нет ссылок или буфер обмена недоступен"});self.pane(A::None);
+    self.say(if links::write(self.hwnd,&links){"Ссылки пространства скопированы"}else{"Нет ссылок или буфер обмена недоступен"});
+    if self.space_target.is_some(){self.dismiss_space_context();self.redraw();}else{self.pane(A::None);}
    },
    A::PasteLinks(i)=>{
     let links=links::parse(&links::read(self.hwnd).unwrap_or_default(),&self.model.spaces[i]);
@@ -1499,7 +1519,7 @@ impl App {
     return
    },
    A::Spaces|A::Search|A::History|A::Marks|A::Settings|A::Menu|A::RightMenu|A::TabList|A::Widgets=>{self.pane(if self.panel==a{A::None}else{a});return},
-   A::SpaceContext(i,_,_) if i<n=>{self.pane(a);return},
+   A::SpaceContext(i,_,_) if i<n=>{self.open_space_context(a);return},
    A::SpaceOpts(_)|A::EditSpace(_)|A::SpaceChoices|A::NewGroup|A::EditGroup(_)|A::TabOpts(_)|A::AddDial|A::MoveList(_)=>{self.pane(a);return},
    A::Hide=>{self.pane(A::None);return},
    A::Scroll(d)=>{self.scroll=self.scroll.saturating_add_signed(d as isize).min(self.popup_scroll_max());self.pop_hits.clear();InvalidateRect(self.popup,null(),0);return},
@@ -2225,8 +2245,8 @@ impl App {
             }
             WM_RBUTTONUP => match hit {
                 A::Tab(t) | A::Close(t) => self.pane(A::TabOpts(t)),
-                A::Space(i) => self.pane(A::SpaceContext(i, x, y)),
-                A::Spaces => self.pane(A::SpaceContext(self.model.current, x, y)),
+                A::Space(i) => self.open_space_context(A::SpaceContext(i, x, y)),
+                A::Spaces => self.open_space_context(A::SpaceContext(self.model.current, x, y)),
                 A::Dial(i) => self.pane(A::EditDial(i)),
                 A::Group(i) => self.pane(A::EditGroup(i)),
                 _ => {}
@@ -2367,6 +2387,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 s.redraw();
                 if s.floating() {
                     InvalidateRect(s.popup, null(), 0);
+                    if s.space_target.is_some() {
+                        InvalidateRect(s.space_popup, null(), 0);
+                    }
                 }
             }
             WM_SIZE => {
@@ -2506,6 +2529,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEMOVE
             | WM_MOUSELEAVE => s.mouse(msg, x, y),
             WM_MOUSEWHEEL => {
+                s.dismiss_space_context();
                 let d = if (wp >> 16) as i16 > 0 { -1 } else { 1 };
                 if s.panel == Action::Suggestions && !s.suggestions.is_empty() {
                     s.choice = s

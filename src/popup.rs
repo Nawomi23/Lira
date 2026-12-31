@@ -1,6 +1,72 @@
 use super::*;
 use Action as A;
+const SPACE_MENU_SIZE: (i32, i32) = (174, 141);
 impl App {
+    fn space_row_offset(row: usize, count: usize) -> i32 {
+        let j = row as i32;
+        9 + 44 * j + 12 * j / (count as i32 - 1).max(1)
+    }
+    fn space_context_rect(&self, i: usize) -> R {
+        let (x, y, w, _) = self.pop_rect();
+        let (mw, mh) = SPACE_MENU_SIZE;
+        let n = self.ws_rows();
+        let first = self.scroll.min(self.model.spaces.len().saturating_sub(n));
+        let row = i.saturating_sub(first).min(n.saturating_sub(1));
+        let top = y + Self::space_row_offset(row, n);
+        (x + w + 4, top.min(self.h - mh - 4).max(0), mw, mh)
+    }
+    pub(super) unsafe fn dismiss_space_context(&mut self) {
+        if self.space_target.take().is_none() {
+            return;
+        }
+        self.space_hover = A::None;
+        self.space_hits.clear();
+        self.expose_popup(self.space_popup);
+        ShowWindow(self.space_popup, SW_HIDE);
+        InvalidateRect(self.popup, null(), 0);
+    }
+    pub(super) unsafe fn open_space_context(&mut self, action: A) {
+        let A::SpaceContext(i, _, _) = action else {
+            return;
+        };
+        if i >= self.model.spaces.len() {
+            return;
+        }
+        if !matches!(
+            self.panel,
+            A::Spaces | A::SpaceChoices | A::EditSpace(_) | A::NewSpace
+        ) {
+            self.pane(action);
+            return;
+        }
+        if self.space_popup.is_null() {
+            return;
+        }
+        self.space_hits.clear();
+        self.space_hover = A::None;
+        self.space_target = Some(i);
+        self.place_space_context(i);
+        InvalidateRect(self.popup, null(), 0);
+    }
+    unsafe fn place_space_context(&self, i: usize) {
+        let (x, y, w, h) = self.space_context_rect(i);
+        let d = self.px(18);
+        self.expose_popup(self.space_popup);
+        let region = CreateRoundRectRgn(0, 0, self.px(w) + 1, self.px(h) + 1, d, d);
+        if SetWindowRgn(self.space_popup, region, 0) == 0 {
+            DeleteObject(region);
+        }
+        SetWindowPos(
+            self.space_popup,
+            HWND_TOP,
+            self.px(x),
+            self.px(y),
+            self.px(w),
+            self.px(h),
+            SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOCOPYBITS,
+        );
+        InvalidateRect(self.space_popup, null(), 0);
+    }
     pub fn floating(&self) -> bool {
         matches!(
             self.panel,
@@ -69,7 +135,7 @@ impl App {
         let anchor = |a: A| self.hits.iter().find(|p| p.1 == a).map(|p| p.0);
         match self.panel {
             A::SpaceContext(_, x, y) => {
-                let (w, h) = (174, 141);
+                let (w, h) = SPACE_MENU_SIZE;
                 let left = if x + w + 4 > self.w { x - w } else { x };
                 let top = if y + h + 4 > self.h { y - h } else { y };
                 return (left.max(0), top.max(0), w, h);
@@ -238,12 +304,12 @@ impl App {
     }
     // Damage only pixels actually exposed by the previous child. Use
     // physical coordinates, since the current panel or DPI may have changed.
-    unsafe fn expose_popup(&self) {
-        if GetWindowLongW(self.popup, GWL_STYLE) as u32 & WS_VISIBLE == 0 {
+    unsafe fn expose_popup(&self, window: HWND) {
+        if GetWindowLongW(window, GWL_STYLE) as u32 & WS_VISIBLE == 0 {
             return;
         }
         let mut r = RECT::default();
-        if GetWindowRect(self.popup, &mut r) != 0 {
+        if GetWindowRect(window, &mut r) != 0 {
             MapWindowPoints(null_mut(), self.hwnd, (&mut r as *mut RECT).cast(), 2);
             InvalidateRect(self.hwnd, &r, 0);
         }
@@ -251,7 +317,7 @@ impl App {
     pub unsafe fn popup_layout(&self) {
         if !self.floating() {
             if GetWindowLongW(self.popup, GWL_STYLE) as u32 & WS_VISIBLE != 0 {
-                self.expose_popup();
+                self.expose_popup(self.popup);
                 ShowWindow(self.popup, SW_HIDE);
             }
             return;
@@ -273,7 +339,7 @@ impl App {
         if changed {
             // Moving a rounded region may expose portions of the old panel,
             // including the corners outside its new clipping region.
-            self.expose_popup();
+            self.expose_popup(self.popup);
             let region = CreateRoundRectRgn(0, 0, self.px(w) + 1, self.px(h) + 1, d, d);
             if SetWindowRgn(self.popup, region, 0) == 0 {
                 DeleteObject(region);
@@ -383,49 +449,53 @@ impl App {
                 SWP_SHOWWINDOW | SWP_NOACTIVATE,
             );
         }
+        if let Some(i) = self.space_target {
+            self.place_space_context(i);
+        }
         InvalidateRect(self.popup, null(), 0);
+    }
+    fn draw_space_context(&self, c: &mut Canvas, i: usize) {
+        let (x, y) = (self.rail(), 86);
+        let (w, h) = SPACE_MENU_SIZE;
+        c.rect((x, y, w, h), 0, 0xff212121);
+        c.rect((x, y + 93, w, 1), 0, 0xff555555);
+        // One window owns the session. A second writer would lose tabs.
+        for (dy, label, action) in [
+            (2, "Открыть в новом окне", None),
+            (30, "Изменить пространство", Some(A::EditSpace(i))),
+            (
+                58,
+                "Удалить пространство",
+                (self.model.spaces.len() > 1).then_some(A::DelSpace(i)),
+            ),
+            (103, "Копировать все ссылки", Some(A::CopyLinks(i))),
+        ] {
+            let row = (x + 4, y + dy, w - 8, 28);
+            if let Some(a) = action {
+                if c.hover == a {
+                    c.rect(row, 5, 0xff383838);
+                }
+                c.hit(row, a, label);
+            }
+            c.text(
+                label,
+                (x + 22, y + dy, w - 27, 28),
+                12,
+                if action.is_some() {
+                    0xfffafafa
+                } else {
+                    0xff999999
+                },
+                0,
+                false,
+            );
+        }
     }
     pub fn compact(&self, c: &mut Canvas) {
         c.set_look(&self.model.look);
         if let A::SpaceContext(i, _, _) = self.panel {
-            let (x, y) = (self.rail(), 86);
-            let (_, _, w, h) = self.pop_rect();
-            c.rect((x, y, w, h), 0, 0xff212121);
-            c.rect((x, y + 93, w, 1), 0, 0xff555555);
-            // One window owns the session. A second writer would lose tabs.
-            for (dy, label, action) in [
-                (2, "Открыть в новом окне", None),
-                (30, "Изменить пространство", Some(A::EditSpace(i))),
-                (
-                    58,
-                    "Удалить пространство",
-                    (self.model.spaces.len() > 1).then_some(A::DelSpace(i)),
-                ),
-                (103, "Копировать все ссылки", Some(A::CopyLinks(i))),
-            ] {
-                let row = (x + 4, y + dy, w - 8, 28);
-                if let Some(a) = action {
-                    if c.hover == a {
-                        c.rect(row, 5, 0xff383838);
-                    }
-                    c.hit(row, a, label);
-                }
-                c.text(
-                    label,
-                    (x + 22, y + dy, w - 27, 28),
-                    12,
-                    if action.is_some() {
-                        0xfffafafa
-                    } else {
-                        0xff999999
-                    },
-                    0,
-                    false,
-                );
-            }
-            return;
+            return self.draw_space_context(c, i);
         }
-
         if self.panel == A::Account {
             return self.account_panel(c);
         }
@@ -581,7 +651,10 @@ impl App {
         let first = self.scroll.min(m.spaces.len() - n);
         c.rect((x, y, 250, h), 0, BG);
         for (j, (i, w)) in m.spaces.iter().enumerate().skip(first).take(n).enumerate() {
-            let top = y + 9 + 44 * j as i32 + 12 * j as i32 / ((n as i32 - 1).max(1));
+            let top = y + Self::space_row_offset(j, n);
+            if self.space_target == Some(i) {
+                c.rect((x + 6, top + 1, 238, 42), 7, 0x1cffffff);
+            }
             if j + 1 == n && !edit {
                 c.rect((x + 13, y + 44 * n as i32 + 26, 224, 1), 0, 0xff34353a);
             }
@@ -766,17 +839,36 @@ pub unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: usize, lp: isize
         APP.with(|a| {
             if let Ok(mut app) = a.try_borrow_mut() {
                 if let Some(s) = app.as_mut() {
-                    let (_, _, w, ht) = s.pop_rect();
+                    let nested = h == s.space_popup;
+                    let (w, ht, hover) = if nested {
+                        if s.space_target.is_none() {
+                            return;
+                        }
+                        (SPACE_MENU_SIZE.0, SPACE_MENU_SIZE.1, s.space_hover)
+                    } else {
+                        let (_, _, w, ht) = s.pop_rect();
+                        (w, ht, s.pop_hover)
+                    };
                     if ht > 0 {
-                        let mut c =
-                            Canvas::new(dc, s.px(w + 1), s.px(ht + 1), s.scale, s.pop_hover);
+                        let mut c = Canvas::new(dc, s.px(w + 1), s.px(ht + 1), s.scale, hover);
                         c.set_look(&s.model.look);
                         c.rect((0, 0, w + 1, ht + 1), 0, BG);
                         GdipTranslateWorldTransform(c.g, -(s.rail() as f32), -86., 0);
-                        s.compact(&mut c);
+                        if nested {
+                            if let Some(i) = s.space_target {
+                                s.draw_space_context(&mut c, i);
+                            }
+                        } else {
+                            s.compact(&mut c);
+                        }
                         GdipFlush(c.g, 1);
                         BitBlt(dc, 0, 0, s.px(w + 1), s.px(ht + 1), c.dc, 0, 0, SRCCOPY);
-                        s.pop_hits = std::mem::take(&mut c.hits);
+                        let hits = if nested {
+                            &mut s.space_hits
+                        } else {
+                            &mut s.pop_hits
+                        };
+                        *hits = std::mem::take(&mut c.hits);
                     }
                 }
             }
@@ -793,14 +885,19 @@ pub unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: usize, lp: isize
                 if let Some(s) = app.as_mut() {
                     let x = s.logical(lp as i16 as i32) + s.rail();
                     let y = s.logical((lp >> 16) as i16 as i32) + 86;
-                    let hit = s
-                        .pop_hits
+                    let nested = h == s.space_popup;
+                    let hits = if nested { &s.space_hits } else { &s.pop_hits };
+                    let hit = hits
                         .iter()
                         .rev()
                         .find(|p| inside(p.0, x, y))
                         .map_or(A::None, |p| p.1);
                     match msg {
                         WM_MOUSEWHEEL => {
+                            s.dismiss_space_context();
+                            if nested {
+                                return;
+                            }
                             let d = if (wp >> 16) as i16 > 0 { -1 } else { 1 };
                             if s.panel == A::Suggestions {
                                 s.choice = s
@@ -825,12 +922,20 @@ pub unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: usize, lp: isize
                                 TrackMouseEvent(&mut t);
                             }
                             let a = if msg == WM_MOUSELEAVE { A::None } else { hit };
-                            if s.pop_hover != a {
-                                s.pop_hover = a;
+                            let hover = if nested {
+                                &mut s.space_hover
+                            } else {
+                                &mut s.pop_hover
+                            };
+                            if *hover != a {
+                                *hover = a;
                                 InvalidateRect(h, null(), 0);
                             }
                         }
                         WM_LBUTTONDOWN => {
+                            if !nested {
+                                s.dismiss_space_context();
+                            }
                             s.pressed = hit;
                             SetCapture(h);
                         }
@@ -846,6 +951,9 @@ pub unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: usize, lp: isize
                             }
                         }
                         WM_RBUTTONUP => {
+                            if nested {
+                                return;
+                            }
                             if let A::Space(i) | A::EditSpace(i) = hit {
                                 let (px, py, _, _) = s.pop_rect();
                                 post(Event::Do(A::SpaceContext(
