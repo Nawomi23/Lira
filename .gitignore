@@ -24,6 +24,11 @@
 !/docs/screens/workspace-edit.png
 !/docs/screens/profiles.png
 !/docs/screens/settings.png
+!/docs/screens/profile-create.png
+!/docs/screens/themes.png
+!/docs/screens/widgets.png
+!/docs/screens/history.png
+!/docs/screens/downloads.png
 !/Cargo.toml
 !/Cargo.lock
 !/build.rs
