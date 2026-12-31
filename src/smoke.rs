@@ -3,12 +3,13 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 struct Test {
+    splash: HWND,
     step: i32,
     ticks: u32,
     url: String,
     tab: u64,
 }
-thread_local! {static TEST:RefCell<Test>=const{RefCell::new(Test{step:0,ticks:0,url:String::new(),tab:0})};}
+thread_local! {static TEST:RefCell<Test>=const{RefCell::new(Test{step:0,ticks:0,url:String::new(),tab:0,splash:null_mut()})};}
 thread_local! {static STARTED:std::cell::Cell<Option<Instant>>=const{std::cell::Cell::new(None)};}
 const SITES: [(&str, &str); 3] = [
     ("YouTube", "https://www.youtube.com/"),
@@ -910,6 +911,17 @@ pub unsafe fn run(a: &mut App) {
     if std::env::args().any(|a|a=="--check-ref"||a=="--check-video"){
       s.url=start();a.action(Action::SelectOption(6,2));a.go(&format!("{}headers",s.url));a.sync();s.step=58;s.ticks=0;return
     }
+    let Some(win)=splash::test_start(a.hwnd) else {
+        report("FAIL splash visibility, input or instant dismissal");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return
+    };
+    s.splash=win;s.step = -1;s.ticks=0;return
+   },
+   -1=>{
+    if IsWindow(s.splash)!=0 {
+        if s.ticks>10{report("FAIL splash timeout");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);}
+        return
+    }
+    report("PASS non-activating splash, click-through, instant dismissal and timed fade");
     if !workspace_artwork(a){report("FAIL workspace icon raster bounds");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
     report("PASS 40 distinct workspace icons at 100%, 125%, 150% and 200% without clipping");
     let spaces=serde_json::to_value(&a.model.spaces).unwrap();
@@ -1098,6 +1110,7 @@ pub unsafe fn run(a: &mut App) {
     a.action(Action::Spaces);if !a.floating()||a.left()!=0{return}
     a.action(Action::Hide);a.action(Action::Center);set(a.center,&s.url);
     PostMessageW(a.center,WM_KEYDOWN,13,0);
+    s.step=1;s.ticks=0;return
    },
    1=>{
     if !idle||link.title!="Local page"||a.counter.get()==0{return}

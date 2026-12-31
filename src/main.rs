@@ -192,6 +192,7 @@ mod profiles;
 mod settings;
 #[cfg(feature = "smoke")]
 mod smoke;
+mod splash;
 mod start;
 mod store;
 enum Event {
@@ -2843,6 +2844,12 @@ fn main() {
             return;
         }
         MAIN.set(hwnd);
+        let background = std::env::args().any(|a| a == "--background-window");
+        let splash = if !preview && !smoke && !lab && !background {
+            splash::Splash::show(hwnd, r)
+        } else {
+            None
+        };
         window::application_icons(hwnd, GetDpiForWindow(hwnd));
         window::borderless(hwnd);
         ASYNC_SCENE.set(bench || (!preview && !smoke));
@@ -2888,6 +2895,12 @@ fn main() {
                 app.dash.forecast = dashboard::preview_weather();
             }
             let dc = GetDC(hwnd);
+            if std::env::args().any(|a| a == "--splash-preview") {
+                splash::save_preview(dc, &dir.join("splash.png").to_string_lossy());
+                ReleaseDC(hwnd, dc);
+                DestroyWindow(hwnd);
+                return;
+            }
             if std::env::args().any(|a| a == "--icons-preview") {
                 for (tag, scale) in [("100", 1.), ("125", 1.25), ("150", 1.5), ("200", 2.)] {
                     let c = Canvas::new(
@@ -3081,6 +3094,7 @@ fn main() {
             DestroyWindow(hwnd);
             return;
         }
+        let startup_motion = app.model.motion;
         APP.with_borrow_mut(|a| *a = Some(app));
         if smoke {
             if std::env::args().any(|arg| arg == "--check-sites") && !secondary {
@@ -3091,7 +3105,7 @@ fn main() {
         } else if lab {
             ShowWindow(hwnd, SW_SHOWNORMAL);
             UpdateWindow(hwnd);
-        } else if std::env::args().any(|a| a == "--background-window") {
+        } else if background {
             SetWindowPos(
                 hwnd,
                 HWND_BOTTOM,
@@ -3108,6 +3122,9 @@ fn main() {
                 select_text(APP.with_borrow(|a| a.as_ref().unwrap().bar));
             }
             UpdateWindow(hwnd);
+        }
+        if let Some(screen) = splash {
+            screen.finish(startup_motion);
         }
         SetTimer(hwnd, 1, 1000, None);
         let mut m = MSG::default();

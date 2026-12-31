@@ -12,7 +12,7 @@ impl personalization::Look {
 }
 
 // The same L and four-point star as in the multi-resolution application icon.
-fn wordmark(c: &Canvas, mid: i32, top: i32, w: i32) {
+pub(super) fn wordmark(c: &Canvas, mid: i32, top: i32, w: i32) {
     let shapes: &[&[(i32, i32)]] = &[
         &[(14, 0), (30, 0), (20, 38), (61, 38), (53, 51), (0, 51)],
         &[
