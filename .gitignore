@@ -15,6 +15,9 @@
 /docs/screens/*
 !/docs/screens/home.png
 !/docs/screens/workspaces.png
+!/docs/screens/space-icons.png
+!/docs/screens/workspace-context.png
+!/docs/screens/workspace-edit.png
 !/docs/screens/profiles.png
 !/docs/screens/settings.png
 !/Cargo.toml

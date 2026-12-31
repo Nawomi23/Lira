@@ -45,6 +45,13 @@ fn key(v: &str) -> [u16; 3] {
     }
     k
 }
+fn replaces_legacy_release(previous: &str) -> bool {
+    VERSION == "1.4"
+        && matches!(
+            previous,
+            "1.8.1" | "1.10.5" | "1.10.6" | "1.10.7" | "1.10.8" | "1.10.9" | "1.11.0" | "1.11.1"
+        )
+}
 impl Plan {
     pub fn discover() -> Result<Self, String> {
         let base = std::env::var_os("LOCALAPPDATA")
@@ -98,7 +105,7 @@ impl Plan {
                 return Err("Выберите обычную папку на локальном диске.".into());
             }
             if let Some(v) = version(&self.root) {
-                if key(&v) > key(VERSION) {
+                if key(&v) > key(VERSION) && !replaces_legacy_release(&v) {
                     return Err(format!(
                         "Уже установлена более новая версия {v}. Понижение версии отменено."
                     ));

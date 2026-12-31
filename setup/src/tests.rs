@@ -73,6 +73,26 @@ fn rollback_if_second_file_locked() {
     assert_eq!(fs::read(&first).unwrap().len(), FILES[1].1.len());
 }
 #[test]
+fn release_number_transition() {
+    let tmp = TestDir::new("renumber");
+    let p = tmp.plan();
+    fs::create_dir_all(&p.root).unwrap();
+    for previous in ["1.10.9", "1.11.0", "1.11.1"] {
+        fs::write(
+            p.root.join("Инструкция.txt"),
+            format!("Lira / {previous} / Windows x64"),
+        )
+        .unwrap();
+        let next = Plan::at(p.base.clone());
+        next.validate().unwrap();
+        assert_eq!(next.mode(), "Обновить");
+    }
+    run(&p, |_| {}).unwrap();
+    assert_eq!(Plan::at(p.base.clone()).mode(), "Переустановить");
+    fs::write(p.root.join("Инструкция.txt"), "Lira / 1.12.0 / Windows x64").unwrap();
+    assert!(p.validate().is_err());
+}
+#[test]
 fn reject_unrelated_folder_profile_and_downgrade() {
     let tmp = TestDir::new("guards");
     let mut p = tmp.plan();

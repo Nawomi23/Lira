@@ -114,7 +114,7 @@ impl App {
             c.poly(&[(x - 4, 19), (x + 4, 19), (x, 24)], 0xffaaaaaa);
         }
         c.hit((4, 4, 44, 33), A::Menu, "Меню Lira");
-        c.workspace_icon(ws.icon, 76, 21, COLORS[ws.color]);
+        c.workspace_icon(ws.icon, 76, 21, WHITE);
         c.hit(
             (58, 5, 51, 32),
             A::Spaces,
@@ -126,7 +126,7 @@ impl App {
             c.rect(r, 12, (self.model.look.art_color() & 0xffffff) | 0x18000000);
             c.icon(0xe734, (r.0 + 3, r.1, 22, 24), 12, ACC);
             c.text(
-                env!("CARGO_PKG_VERSION"),
+                env!("LIRA_VERSION"),
                 (r.0 + 24, r.1, 42, 24),
                 12,
                 ACC,
@@ -410,7 +410,13 @@ impl App {
                 if self.panel == a {
                     c.rect(r, 7, 0x22ffffff);
                 }
-                c.button(a, r, ic, t, if self.panel == a { ACC } else { DIM });
+                let tint = if self.panel == a { ACC } else { DIM };
+                if a == A::Spaces {
+                    c.spaces_grid(r.0 + 17, r.1 + 17, c.hover_ink(a, tint));
+                    c.hit(r, a, t);
+                } else {
+                    c.button(a, r, ic, t, tint);
+                }
             }
             let top = 96 + shown * 40;
             if shown > 0 {
@@ -424,7 +430,7 @@ impl App {
                 .take(((h - top - 50) / 38).max(0) as usize)
             {
                 let r = (4, top + 10 + i as i32 * 38, 34, 34);
-                let co = COLORS[sp.color];
+                let co = if i == self.model.current { WHITE } else { DIM };
                 if i == self.model.current {
                     c.rect(r, 8, (co & 0xffffff) | 0x2a000000);
                     c.rect((0, r.1 + 8, 3, 18), 1, co);
@@ -568,7 +574,7 @@ impl App {
                     147,
                     A::EditSpace(i),
                     0xe70f,
-                    "Изменить имя, цвет и значок",
+                    "Изменить пространство",
                     false,
                 );
                 row(

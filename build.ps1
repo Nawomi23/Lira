@@ -43,7 +43,7 @@ if ($Smoke -or $StoreTest) {
     if ($log[-1] -notmatch 'DONE') {throw 'Smoke checks failed'}
 }
 Invoke-LiraCargo build --release --locked
-$icon = Get-ChildItem -LiteralPath "$binDir\build" -Filter 'Lira-1.11.1.ico' -File -Recurse | Where-Object { $_.Directory.Parent.Name -match '^lira-[0-9a-f]+$' -or $_.Directory.Parent.Parent.Name -eq 'lira' } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+$icon = Get-ChildItem -LiteralPath "$binDir\build" -Filter 'Lira-1.4.ico' -File -Recurse | Where-Object { $_.Directory.Parent.Name -match '^lira-[0-9a-f]+$' -or $_.Directory.Parent.Parent.Name -eq 'lira' } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 if (!$icon) {throw 'Missing shell icon'}
 Copy-Item -LiteralPath $icon.FullName -Destination .\release -Force
 Copy-Item -LiteralPath "$binDir\lira.exe" -Destination .\release\Lira.exe -Force
@@ -60,5 +60,5 @@ foreach ($file in '.\release\Lira.exe', '.\Lira-Setup.exe') {
         }
     }
 }
-Compress-Archive -LiteralPath .\release\Lira.exe,.\release\Lira-1.11.1.ico,.\release\WebView2Loader.dll,.\release\Инструкция.txt,.\release\Licenses.txt -DestinationPath .\Lira-1.11.1.zip -Force
-Get-Item .\release\Lira.exe, .\Lira-Setup.exe, .\Lira-1.11.1.zip | Select-Object Name,Length
+Compress-Archive -LiteralPath .\release\Lira.exe,.\release\Lira-1.4.ico,.\release\WebView2Loader.dll,.\release\Инструкция.txt,.\release\Licenses.txt -DestinationPath .\Lira-1.4.zip -Force
+Get-Item .\release\Lira.exe, .\Lira-Setup.exe, .\Lira-1.4.zip | Select-Object Name,Length

@@ -840,7 +840,7 @@ impl App {
                 false,
             );
             c.text(
-                concat!("Версия ", env!("CARGO_PKG_VERSION")),
+                concat!("Версия ", env!("LIRA_VERSION")),
                 (left + 105, y + 205, width - 120, 25),
                 15,
                 TINT,

@@ -8,6 +8,7 @@ mod media;
 mod model;
 mod thumbs;
 mod web;
+mod workspace_icons;
 use std::result::Result::Ok;
 use web::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,7 +62,6 @@ enum Action {
     WeatherSource,
     TabList,
     Reopen(u64),
-    Emoji(bool),
     SpaceChoices,
     WithTab,
     Downloads,
@@ -107,6 +107,7 @@ enum Action {
     MoveList(u64),
     TabOpts(u64),
     SpaceOpts(usize),
+    SpaceContext(usize, i32, i32),
     Cycle(i32),
     Home,
     Bar,
@@ -149,7 +150,6 @@ enum Action {
     Delay(u64),
     SwitchRail,
     Clear,
-    PickColor(usize),
     PickIcon(usize),
     SaveSpace,
     Open(usize),
@@ -390,7 +390,7 @@ struct App {
     scroll: usize,
     hover: Action,
     pressed: Action,
-    selection: (usize, usize),
+    selection: usize,
     query: String,
     last: u64,
     pending_address: bool,
@@ -408,7 +408,6 @@ struct App {
     profile_lock: Option<std::fs::File>,
     recent: downloads::List,
     site_icons: icons::Cache,
-    emoji: bool,
     move_current: bool,
     dash: dashboard::Dashboard,
     preview: bool,
@@ -531,7 +530,7 @@ impl App {
             scroll: 0,
             hover: Action::None,
             pressed: Action::None,
-            selection: (0, 0),
+            selection: 0,
             query: String::new(),
             last: 0,
             pending_address: false,
@@ -546,7 +545,6 @@ impl App {
             pref_trail: Vec::new(),
             people,
             profile_lock: None,
-            emoji: false,
             move_current: false,
             dash: Default::default(),
             preview,
@@ -1072,14 +1070,12 @@ impl App {
                 set(self.edit, &self.model.look.city.name);
             }
             Action::NewSpace => {
-                self.emoji = false;
-                self.selection = (4, 0);
+                self.selection = 4;
                 set(self.edit, "Новое пространство");
             }
             Action::EditSpace(i) => {
                 let w = &self.model.spaces[i];
-                self.emoji = w.icon >= 20;
-                self.selection = (w.icon, w.color);
+                self.selection = w.icon;
                 set(self.edit, &w.title);
             }
             Action::EditGroup(i) => set(self.edit, &self.model.pages[i].0),
@@ -1349,7 +1345,6 @@ impl App {
    },
    A::Reopen(t)=>{if let Some(i)=self.model.closed.iter().position(|v|v.id==t){let tab=self.model.closed.remove(i);self.model.closed.insert(0,tab);self.model.undo();self.pane(A::None);}},
    A::NewSpace|A::WithTab=>{self.move_current=a==A::WithTab;self.pane(A::NewSpace);return},
-   A::Emoji(b)=>{self.emoji=b;InvalidateRect(self.popup,null(),0);return},
    A::Center=>{if self.floating(){self.pane(A::None);}SetFocus(self.center);return},
    A::Customize if !self.model.look.classic=>{self.action(A::Prefs(3));return},
    A::Customize=>{
@@ -1504,6 +1499,7 @@ impl App {
     return
    },
    A::Spaces|A::Search|A::History|A::Marks|A::Settings|A::Menu|A::RightMenu|A::TabList|A::Widgets=>{self.pane(if self.panel==a{A::None}else{a});return},
+   A::SpaceContext(i,_,_) if i<n=>{self.pane(a);return},
    A::SpaceOpts(_)|A::EditSpace(_)|A::SpaceChoices|A::NewGroup|A::EditGroup(_)|A::TabOpts(_)|A::AddDial|A::MoveList(_)=>{self.pane(a);return},
    A::Hide=>{self.pane(A::None);return},
    A::Scroll(d)=>{self.scroll=self.scroll.saturating_add_signed(d as isize).min(self.popup_scroll_max());self.pop_hits.clear();InvalidateRect(self.popup,null(),0);return},
@@ -1536,18 +1532,17 @@ impl App {
    A::Transfer(t,i)=>{self.model.transfer(t,i);self.pane(A::None);self.say("Вкладка перенесена");},
    A::MoveSpace(i,d)=>{let j=i.saturating_add_signed(d as isize);if j<n{self.model.swap(i,j);}self.pane(A::Spaces);},
    A::DelSpace(i)=>{if n>1&&self.confirm("Удалить пространство? Открытые страницы будут перенесены в оставшееся пространство."){self.model.remove(i);self.pane(A::Spaces);}},
-   A::PickColor(c) if c<COLORS.len()=>{self.selection.1=c;InvalidateRect(self.popup,null(),0);return},
-   A::PickIcon(i) if i<40=>{self.selection.0=i;InvalidateRect(self.popup,null(),0);return},
+   A::PickIcon(i) if i<workspace_icons::COUNT=>{self.selection=i;InvalidateRect(self.popup,null(),0);return},
    A::SaveSpace=>{
-    let s=text_of(self.edit);let name:String=s.trim().chars().take(60).collect();let(icon,color)=self.selection;
+    let s=text_of(self.edit);let name:String=s.trim().chars().take(60).collect();let icon=self.selection;
     if name.is_empty(){self.say("Заполни поле");self.redraw();return}
     match self.panel{
-     A::NewSpace=>{self.model.create(&name,icon,color);if self.move_current{self.model.transfer(id,self.model.current);self.move_current=false;}},
+     A::NewSpace=>{self.model.create(&name,icon,0);if self.move_current{self.model.transfer(id,self.model.current);self.move_current=false;}},
      A::NewGroup=>{self.model.pages.push((name,vec![]));self.model.group_to(self.model.pages.len()-1); self.page=0;},
      A::EditGroup(i)=>{if let Some(item)=self.model.pages.get_mut(i){item.0=name;}},
 
      A::EditDial(i)=>if let Some(link)=self.model.tiles_mut().get_mut(i){link.title=name;},
-     A::EditSpace(i)=>{let w=&mut self.model.spaces[i];w.title=name;w.icon=icon;w.color=color;},
+     A::EditSpace(i)=>{let w=&mut self.model.spaces[i];w.title=name;w.icon=icon;},
      A::AddDial=>{if let Some(url)=model::address(&s,self.model.engine){let label=url::Url::parse(&url).unwrap().host_str().unwrap_or("Сайт").trim_start_matches("www.").to_owned();self.model.tiles_mut().push(Link::new(&label,&url));}else{self.say("Не удалось добавить сайт");}},
      _=>{}
     }self.pane(A::None);
@@ -2230,8 +2225,8 @@ impl App {
             }
             WM_RBUTTONUP => match hit {
                 A::Tab(t) | A::Close(t) => self.pane(A::TabOpts(t)),
-                A::Space(i) => self.pane(A::SpaceOpts(i)),
-                A::Spaces => self.pane(A::SpaceOpts(self.model.current)),
+                A::Space(i) => self.pane(A::SpaceContext(i, x, y)),
+                A::Spaces => self.pane(A::SpaceContext(self.model.current, x, y)),
                 A::Dial(i) => self.pane(A::EditDial(i)),
                 A::Group(i) => self.pane(A::EditGroup(i)),
                 _ => {}
@@ -2869,6 +2864,27 @@ fn main() {
                 app.dash.forecast = dashboard::preview_weather();
             }
             let dc = GetDC(hwnd);
+            if std::env::args().any(|a| a == "--icons-preview") {
+                for (tag, scale) in [("100", 1.), ("125", 1.25), ("150", 1.5), ("200", 2.)] {
+                    let c = Canvas::new(
+                        dc,
+                        (544. * scale) as i32,
+                        (316. * scale) as i32,
+                        scale,
+                        Action::None,
+                    );
+                    c.rect((0, 0, 544, 316), 0, 0xff14151a);
+                    for i in 0..workspace_icons::COUNT {
+                        let n = i as i32;
+                        let (cx, cy) = (48 + 64 * (n % 8), 34 + 62 * (n / 8));
+                        c.workspace_icon(i, cx, cy, WHITE);
+                    }
+                    c.save(&dir.join(format!("space-icons-{tag}.png")).to_string_lossy());
+                }
+                ReleaseDC(hwnd, dc);
+                DestroyWindow(hwnd);
+                return;
+            }
             if std::env::args().any(|a| a == "--art-preview") {
                 for (name, width, height, dpi, scale, panel) in [
                     ("narrow", 800, 555, 1., 2, None),
@@ -2977,6 +2993,7 @@ fn main() {
                     ("widgets", Action::Settings),
                     ("account", Action::Account),
                     ("workspace-edit", Action::EditSpace(0)),
+                    ("workspace-context", Action::SpaceContext(0, 121, 61)),
                     ("workspaces", Action::Spaces),
                     ("profiles", Action::Profiles),
                     ("profile-create", Action::EditPerson(true)),
@@ -3006,6 +3023,7 @@ fn main() {
                             | Action::Profiles
                             | Action::Account
                             | Action::EditSpace(_)
+                            | Action::SpaceContext(..)
                             | Action::Spaces
                             | Action::EditPerson(_)
                     ) {

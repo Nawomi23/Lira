@@ -531,10 +531,11 @@ impl Session {
             && self.seq < u64::MAX / 2
             && self.engine < 3
             && self.sleep <= 1440
-            && self
-                .spaces
-                .iter()
-                .all(|w| w.icon < 40 && w.color < 8 && w.tabs.iter().any(|t| t.id == w.active))
+            && self.spaces.iter().all(|w| {
+                w.icon < super::workspace_icons::COUNT
+                    && w.color < 8
+                    && w.tabs.iter().any(|t| t.id == w.active)
+            })
             && self
                 .spaces
                 .iter()

@@ -26,6 +26,7 @@ impl App {
                 | A::EditGroup(_)
                 | A::SpaceChoices
                 | A::SpaceOpts(_)
+                | A::SpaceContext(..)
                 | A::NewSpace
                 | A::EditSpace(_)
                 | A::TabOpts(_)
@@ -67,6 +68,12 @@ impl App {
     pub fn pop_rect(&self) -> R {
         let anchor = |a: A| self.hits.iter().find(|p| p.1 == a).map(|p| p.0);
         match self.panel {
+            A::SpaceContext(_, x, y) => {
+                let (w, h) = (174, 141);
+                let left = if x + w + 4 > self.w { x - w } else { x };
+                let top = if y + h + 4 > self.h { y - h } else { y };
+                return (left.max(0), top.max(0), w, h);
+            }
             A::Downloads => return self.downloads_rect(),
             A::History | A::Marks | A::Search => {
                 let width = 544.min(self.w - self.rail() - 16).max(220);
@@ -380,6 +387,45 @@ impl App {
     }
     pub fn compact(&self, c: &mut Canvas) {
         c.set_look(&self.model.look);
+        if let A::SpaceContext(i, _, _) = self.panel {
+            let (x, y) = (self.rail(), 86);
+            let (_, _, w, h) = self.pop_rect();
+            c.rect((x, y, w, h), 0, 0xff212121);
+            c.rect((x, y + 93, w, 1), 0, 0xff555555);
+            // One window owns the session. A second writer would lose tabs.
+            for (dy, label, action) in [
+                (2, "Открыть в новом окне", None),
+                (30, "Изменить пространство", Some(A::EditSpace(i))),
+                (
+                    58,
+                    "Удалить пространство",
+                    (self.model.spaces.len() > 1).then_some(A::DelSpace(i)),
+                ),
+                (103, "Копировать все ссылки", Some(A::CopyLinks(i))),
+            ] {
+                let row = (x + 4, y + dy, w - 8, 28);
+                if let Some(a) = action {
+                    if c.hover == a {
+                        c.rect(row, 5, 0xff383838);
+                    }
+                    c.hit(row, a, label);
+                }
+                c.text(
+                    label,
+                    (x + 22, y + dy, w - 27, 28),
+                    12,
+                    if action.is_some() {
+                        0xfffafafa
+                    } else {
+                        0xff999999
+                    },
+                    0,
+                    false,
+                );
+            }
+            return;
+        }
+
         if self.panel == A::Account {
             return self.account_panel(c);
         }
@@ -546,13 +592,7 @@ impl App {
             };
             let pencil = self.panel == A::Spaces;
             let r = (x + 6, top, if pencil { 202 } else { 238 }, 44);
-            let color = COLORS[w.color];
-            c.rect(
-                (x + 11, top + 5, 34, 34),
-                12,
-                (color & 0xffffff) | 0x20000000,
-            );
-            c.workspace_icon(w.icon, x + 28, top + 22, color);
+            c.workspace_icon(w.icon, x + 28, top + 22, WHITE);
             c.text(
                 &w.title,
                 (x + 53, top + 3, 128, 21),
@@ -578,27 +618,18 @@ impl App {
             );
             c.hit(r, action, &w.title);
             if i == m.current {
-                c.icon(0xe73e, (x + 181, top + 6, 26, 32), 13, ACC);
+                c.space_check(x + 194, top + 22, WHITE);
             }
             if pencil {
-                c.button(
-                    A::EditSpace(i),
-                    (x + 208, top + 4, 35, 36),
-                    0xe70f,
-                    "Изменить пространство",
-                    DIM,
-                );
+                let edit = A::EditSpace(i);
+                c.space_pencil(x + 225, top + 22, c.hover_ink(edit, DIM));
+                c.hit((x + 208, top + 4, 35, 36), edit, "Изменить пространство");
             }
         }
         if edit {
             let top = y + h - 264;
             c.rect((x + 6, top, 238, 218), 9, 0xff1d1e23);
-            c.workspace_icon(self.selection.0, x + 28, top + 22, COLORS[self.selection.1]);
-            c.hit(
-                (x + 8, top + 3, 39, 35),
-                A::PickColor((self.selection.1 + 1) % 8),
-                "Сменить цвет",
-            );
+            c.workspace_icon(self.selection, x + 28, top + 22, WHITE);
             c.rect((x + 49, top + 7, 190, 30), 6, ACC);
             c.rect((x + 51, top + 9, 186, 26), 4, 0xff212121);
             if self.preview {
@@ -615,47 +646,31 @@ impl App {
                     false,
                 );
             }
-            c.rect((x + 12, top + 44, 226, 26), 4, 0xff292929);
-            for (i, t) in ["Значки", "Эмодзи"].into_iter().enumerate() {
-                let r = (x + 13 + i as i32 * 112, top + 45, 112, 24);
-                if self.emoji == (i == 1) {
-                    c.rect(r, 4, 0xff3d3d3d);
+            for k in 0..workspace_icons::COUNT {
+                let cx = x + 27 + 28 * (k as i32 % 8);
+                let cy = top + 60 + 35 * (k as i32 / 8);
+                let r = (cx - 14, cy - 16, 28, 32);
+                if self.selection == k || c.hover == A::PickIcon(k) {
+                    c.rect(
+                        (cx - 13, cy - 14, 26, 28),
+                        6,
+                        if self.selection == k {
+                            0xff484950
+                        } else {
+                            0xff303139
+                        },
+                    );
                 }
-                c.text(t, r, 13, WHITE, 0, true);
-                c.hit(r, A::Emoji(i == 1), t);
+                c.workspace_icon(k, cx, cy, WHITE);
+                c.hit(r, A::PickIcon(k), workspace_icons::name(k));
             }
-            for i in 0..20 {
-                let k = i + if self.emoji { 20 } else { 0 };
-                let cx = x + 33 + 46 * (i as i32 % 5);
-                let cy = top + 85 + 28 * (i as i32 / 5);
-                let r = (cx - 14, cy - 14, 28, 28);
-                if self.selection.0 == k {
-                    c.rect(r, 14, 0xff434550);
-                }
-                c.workspace_icon(
-                    k,
-                    cx,
-                    cy,
-                    if self.selection.0 == k {
-                        COLORS[self.selection.1]
-                    } else {
-                        c.hover_ink(A::PickIcon(k), WHITE)
-                    },
-                );
-                c.hit(r, A::PickIcon(k), "Значок");
-            }
-            for (i, &col) in COLORS.iter().enumerate() {
-                let cx = x + 27 + i as i32 * 28;
-                let cy = top + 200;
-                if i == self.selection.1 {
-                    c.rect((cx - 11, cy - 11, 22, 22), 11, col);
-                    c.rect((cx - 9, cy - 9, 18, 18), 9, 0xff1d1e23);
-                }
-                c.rect((cx - 7, cy - 7, 14, 14), 7, col);
-                c.hit(
-                    (cx - 13, cy - 14, 26, 28),
-                    A::PickColor(i),
-                    "Цвет пространства",
+            if let A::EditSpace(i) = self.panel {
+                c.button(
+                    A::SpaceOpts(i),
+                    (x + 206, top + 224, 32, 28),
+                    0xe712,
+                    "Другие действия",
+                    DIM,
                 );
             }
             for (i, (t, a)) in [
@@ -831,8 +846,13 @@ pub unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: usize, lp: isize
                             }
                         }
                         WM_RBUTTONUP => {
-                            if let A::Space(i) = hit {
-                                post(Event::Do(A::SpaceOpts(i)));
+                            if let A::Space(i) | A::EditSpace(i) = hit {
+                                let (px, py, _, _) = s.pop_rect();
+                                post(Event::Do(A::SpaceContext(
+                                    i,
+                                    px + x - s.rail(),
+                                    py + y - 86,
+                                )));
                             }
                         }
                         _ => {}

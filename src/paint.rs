@@ -11,12 +11,7 @@ pub const BAR: u32 = 0xff333333;
 pub const COLORS: [u32; 8] = [
     0xffd3d9e3, 0xff76baff, 0xff65d7b4, 0xffffb16e, 0xffff8493, 0xffff99dd, 0xffeddb74, 0xffaeb7cd,
 ];
-pub const GLYPH: [u32; 40] = [
-    0xe709, 0xe804, 0xe8a5, 0xe804, 0xe7be, 0xe9d2, 0xe7c1, 0xe7fc, 0xe716, 0xeb51, 0xe76e, 0xe7c2,
-    0xe825, 0xe72e, 0xe734, 0xe821, 0xe945, 0xe9d5, 0xe90f, 0xe81e, 0x2708, 0x1f6b2, 0x1f4dd,
-    0x1f697, 0x1f393, 0x1f4ca, 0x1f374, 0x1f3ae, 0x1f381, 0x2764, 0x1f60a, 0x1f388, 0x26f5,
-    0x1f6cd, 0x2b50, 0x1f4bc, 0x2694, 0x1f4cb, 0x1f527, 0x1f4da,
-];
+
 pub fn inside((x, y, w, h): R, a: i32, b: i32) -> bool {
     a >= x && a < x + w && b >= y && b < y + h
 }
@@ -461,43 +456,7 @@ impl Canvas {
         );
         self.hit(r, a, tip);
     }
-    pub fn workspace_icon(&mut self, icon: usize, x: i32, y: i32, color: u32) {
-        if icon == 19 {
-            let col = BAR;
-            for dy in [4, 0, -4] {
-                let v = y + dy;
-                self.poly(&[(x - 8, v), (x, v - 4), (x + 8, v), (x, v + 5)], color);
-                self.poly(&[(x - 6, v), (x, v - 3), (x + 6, v), (x, v + 3)], col);
-            }
-        } else if icon == 1 {
-            for (u, v, r) in [(-5, 4, 3), (4, 4, 3), (2, -6, 2)] {
-                self.rect((x + u - r, y + v - r, 2 * r, 2 * r), r, color);
-                self.rect(
-                    (x + u - r + 1, y + v - r + 1, 2 * r - 2, 2 * r - 2),
-                    r - 1,
-                    BAR,
-                );
-            }
-            self.poly(
-                &[
-                    (x + 3, y + 3),
-                    (x - 4, y - 2),
-                    (x, y - 6),
-                    (x + 1, y - 5),
-                    (x - 2, y - 2),
-                ],
-                color,
-            );
-            self.rect((x - 2, y, 1, 6), 0, color);
-        } else if icon == 5 {
-            for (j, h) in [6, 15, 10].into_iter().enumerate() {
-                self.rect((x - 8 + j as i32 * 6, y + 7 - h, 4, h), 1, color);
-                self.rect((x - 7 + j as i32 * 6, y + 8 - h, 2, h - 2), 0, BAR);
-            }
-        } else {
-            self.icon(GLYPH[icon], (x - 12, y - 13, 24, 26), 16, color);
-        }
-    }
+
     pub fn speed_dial_icon(&self, x: i32, y: i32, fg: u32, bg: u32) {
         for i in [0, 7] {
             for j in [0, 7] {

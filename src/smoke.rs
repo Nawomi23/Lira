@@ -210,6 +210,41 @@ unsafe fn footprint(a: &App, stage: &str) {
         private as f64 / 1048576.0
     ));
 }
+unsafe fn workspace_artwork(a: &App) -> bool {
+    let dc = GetDC(a.hwnd);
+    let ok = (|| {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let size = (32. * scale) as i32;
+            let mut canvas = Canvas::new(dc, size, size, scale, Action::None);
+            let mut rendered = std::collections::HashSet::new();
+            for icon in 0..workspace_icons::COUNT {
+                canvas.rect((0, 0, 32, 32), 0, 0xff101010);
+                canvas.workspace_icon(icon, 16, 16, WHITE);
+                let Some((pixels, stride)) = canvas.raster() else {
+                    return false;
+                };
+                let mut count = 0;
+                for (y, row) in pixels.chunks_exact(stride).enumerate() {
+                    for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
+                        if p[0] > 28 {
+                            count += 1;
+                            if x < 3 || y < 3 || x + 3 >= size as usize || y + 3 >= size as usize {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                if count < 45 || !rendered.insert(pixels.to_vec()) {
+                    report(&format!("FAIL workspace icon {icon} scale {scale}"));
+                    return false;
+                }
+            }
+        }
+        true
+    })();
+    ReleaseDC(a.hwnd, dc);
+    ok
+}
 unsafe fn preferences_fit(a: &mut App) -> bool {
     let old = (a.w, a.h, a.panel, a.pref_page, a.model.rail);
     let dc = GetDC(a.hwnd);
@@ -615,13 +650,39 @@ unsafe fn transition_regression(a: &mut App) -> bool {
             }
         }
         let current = a.active();
+        let color = a.model.spaces[1].color;
+        for (x, y) in [(12, 34), (a.w - 1, a.h - 1)] {
+            a.action(A::SpaceContext(1, x, y));
+            let (left, top, w, h) = a.pop_rect();
+            if left < 0 || top < 0 || left + w > a.w || top + h > a.h || (w, h) != (174, 141) {
+                return false;
+            }
+            let mut menu = Canvas::new(dc, a.px(w), a.px(h), a.scale, A::None);
+            a.compact(&mut menu);
+            if !menu
+                .hits
+                .iter()
+                .map(|e| e.1)
+                .eq([A::EditSpace(1), A::DelSpace(1), A::CopyLinks(1)])
+            {
+                return false;
+            }
+        }
         a.action(A::EditSpace(1));
+        let (_, _, w, h) = a.pop_rect();
+        let mut editor = Canvas::new(dc, a.px(w), a.px(h), a.scale, A::None);
+        a.compact(&mut editor);
+        for k in 0..workspace_icons::COUNT {
+            if !editor.hits.iter().any(|e| e.1 == A::PickIcon(k)) {
+                return false;
+            }
+        }
+        report("PASS workspace context at both edges and single 40-icon grid");
         a.action(A::PickIcon(12));
-        a.action(A::PickColor(3));
         set(a.edit, "Переименовано");
         a.action(A::SaveSpace);
         let s = &a.model.spaces[1];
-        if s.title != "Переименовано" || s.icon != 12 || s.color != 3 || a.active() != current
+        if s.title != "Переименовано" || s.icon != 12 || s.color != color || a.active() != current
         {
             return false;
         }
@@ -812,6 +873,8 @@ pub unsafe fn run(a: &mut App) {
     if std::env::args().any(|a|a=="--check-ref"||a=="--check-video"){
       s.url=start();a.action(Action::SelectOption(6,2));a.go(&format!("{}headers",s.url));a.sync();s.step=58;s.ticks=0;return
     }
+    if !workspace_artwork(a){report("FAIL workspace icon raster bounds");KillTimer(a.hwnd,3);PostMessageW(a.hwnd,WM_CLOSE,0,0);return}
+    report("PASS 40 distinct workspace icons at 100%, 125%, 150% and 200% without clipping");
     let spaces=serde_json::to_value(&a.model.spaces).unwrap();
     let dc=GetDC(a.hwnd);a.draw(dc,None);ReleaseDC(a.hwnd,dc);
     if !a.portrait.get().is_some_and(|p|p.is_some())||![Action::CenterSubmit,Action::Engines,Action::Notes,Action::Dial(3),Action::AddDial,Action::Prefs(0)].iter().all(|act|a.hits.iter().any(|e|e.1==*act)){report("FAIL art homepage");return}
@@ -986,11 +1049,11 @@ pub unsafe fn run(a: &mut App) {
     report("PASS custom wallpaper rendered, settings persisted and reset");
     a.action(Action::Spaces);if a.pop_rect()!=(59,36,250,207){return}
     a.action(Action::NewSpace);if a.pop_rect()!=(59,36,250,426){return}
-    a.action(Action::Emoji(true));a.action(Action::PickIcon(24));
-    a.action(Action::Emoji(false));if !a.floating(){return}
+    a.action(Action::PickIcon(24));
+    if a.selection!=24||!a.floating(){return}
     report("PASS workspace popup geometry 250x207 and inline editor 250x426");
-    set(a.edit,"Проверка");a.action(Action::PickIcon(8));a.action(Action::PickColor(3));a.action(Action::SaveSpace);
-    if a.model.here().title!="Проверка"||a.model.here().icon!=8||a.model.here().color!=3{return}
+    set(a.edit,"Проверка");a.action(Action::PickIcon(8));a.action(Action::SaveSpace);
+    if a.model.here().title!="Проверка"||a.model.here().icon!=8||a.model.here().color!=0{return}
     a.action(Action::Space(0));report("PASS create custom workspace");
     a.action(Action::WithTab);set(a.edit,"С вкладкой");a.action(Action::SaveSpace);if a.model.here().title!="С вкладкой"||a.active()!=id{return}
     a.action(Action::Transfer(id,0));a.action(Action::Space(0));if a.active()!=id{return}

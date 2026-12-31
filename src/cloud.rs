@@ -99,7 +99,7 @@ impl Bundle {
             && self.spaces.iter().map(|g| g.tabs.len()).sum::<usize>() <= 10000
             && self.bookmarks.iter().all(safe)
             && self.spaces.iter().all(|g| {
-                g.icon < GLYPH.len()
+                g.icon < workspace_icons::COUNT
                     && g.color < COLORS.len()
                     && !g.name.trim().is_empty()
                     && !g.name.chars().any(char::is_control)
