@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="30" viewBox="0 0 96 30">
+  <title>Lira 1.4</title>
+  <rect x=".5" y=".5" width="95" height="29" rx="8" fill="#191922" stroke="#424153"/>
+  <path transform="translate(10 6) scale(.75)" fill="none" stroke="#c5adff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M2 3h8l10 10-7 7L2 10Z M7 7h.2"/>
+  <text x="36" y="20" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f6f5ff">Lira 1.4</text>
+</svg>

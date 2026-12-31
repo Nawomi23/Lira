@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+  <title>Lira</title>
+  <linearGradient id="tile" x2="0" y2="1"><stop stop-color="#0f0f11"/><stop offset="1" stop-color="#030305"/></linearGradient>
+  <rect x="1" y="1" width="98" height="98" rx="27" fill="url(#tile)" stroke="#3f4045" stroke-width="2"/>
+  <path fill="#eeeef1" d="M34 20H50L38 64H81L71 79H18Z"/>
+  <path fill="#f8f8ff" d="M69 14L74 31L89 36L74 41L69 57L64 41L49 36L64 31Z"/>
+</svg>

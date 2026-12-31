@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="121" height="30" viewBox="0 0 121 30">
+  <title>WebView2</title>
+  <rect x=".5" y=".5" width="120" height="29" rx="8" fill="#191922" stroke="#424153"/>
+  <path transform="translate(10 6) scale(.75)" fill="none" stroke="#7cdeca" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M2 12h20M12 2q-9 10 0 20q9-10 0-20"/>
+  <text x="36" y="20" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f6f5ff">WebView2</text>
+</svg>
